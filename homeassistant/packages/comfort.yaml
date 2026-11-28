@@ -1,0 +1,135 @@
+# Comfort votes (requirements S2, comfort; example E27): how warm the house feels,
+# on five steps of the thermal sensation scale (ASHRAE 55, ISO 10551): -2 cool,
+# -1 slightly cool, 0 neutral, +1 slightly warm, +2 warm.
+#
+# A tap on the overview selects a vote (the button shows a check mark); tapping
+# the selected button again deselects it, another button moves the selection.
+# One minute after the last tap, the selected vote is recorded in
+# sensor.comfort_vote, with the time of that tap (attribute voted_at). Every
+# recorded vote is a new state, also the same vote twice; the recorder keeps
+# every change (recorder.yaml). The selection, its tap time and the timer are
+# only the way there and are not recorded.
+input_button:
+  comfort_vote_minus_2:
+    name: "Comfort vote: cool (−2)"
+    icon: mdi:snowflake
+  comfort_vote_minus_1:
+    name: "Comfort vote: slightly cool (−1)"
+    icon: mdi:thermometer-low
+  comfort_vote_0:
+    name: "Comfort vote: neutral (0)"
+    icon: mdi:emoticon-happy-outline
+  comfort_vote_plus_1:
+    name: "Comfort vote: slightly warm (+1)"
+    icon: mdi:thermometer-high
+  comfort_vote_plus_2:
+    name: "Comfort vote: warm (+2)"
+    icon: mdi:fire
+
+input_select:
+  comfort_vote_selected:
+    name: Comfort vote selected, not yet recorded
+    options: ["none", "-2", "-1", "0", "1", "2"]
+
+input_text:
+  comfort_vote_selected_at:
+    name: Comfort vote selected at
+    max: 64
+
+timer:
+  comfort_vote:
+    name: Comfort vote, time left to change it
+    duration: "00:01:00"
+    # Survives a restart; a timer that ran out meanwhile finishes at start-up.
+    restore: true
+
+automation:
+  - id: energymanager_comfort_vote_tap
+    alias: "Comfort vote: select or deselect"
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_button.comfort_vote_minus_2
+          - input_button.comfort_vote_minus_1
+          - input_button.comfort_vote_0
+          - input_button.comfort_vote_plus_1
+          - input_button.comfort_vote_plus_2
+    # Only presses: not the buttons' states restored at start-up (from no state)
+    # or after a reload (from unavailable). A button never pressed is "unknown".
+    conditions:
+      - condition: template
+        value_template: >
+          {{ trigger.from_state is not none
+             and trigger.from_state.state != 'unavailable'
+             and trigger.to_state.state not in ['unknown', 'unavailable'] }}
+    actions:
+      - variables:
+          vote: >
+            {{ {'input_button.comfort_vote_minus_2': '-2',
+                'input_button.comfort_vote_minus_1': '-1',
+                'input_button.comfort_vote_0': '0',
+                'input_button.comfort_vote_plus_1': '1',
+                'input_button.comfort_vote_plus_2': '2'}[trigger.entity_id] }}
+      - if:
+          - condition: template
+            # vote | string: Home Assistant turns the variable '1' into the number 1.
+            value_template: "{{ states('input_select.comfort_vote_selected') == vote | string }}"
+        then:
+          - action: timer.cancel
+            target:
+              entity_id: timer.comfort_vote
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.comfort_vote_selected
+            data:
+              option: "none"
+        else:
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.comfort_vote_selected
+            data:
+              option: "{{ vote }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.comfort_vote_selected_at
+            data:
+              value: "{{ trigger.to_state.state }}"
+          - action: timer.start
+            target:
+              entity_id: timer.comfort_vote
+
+  # After a vote is recorded, nothing is selected any more.
+  - id: energymanager_comfort_vote_recorded
+    alias: "Comfort vote: clear the selection once recorded"
+    triggers:
+      - trigger: state
+        entity_id: sensor.comfort_vote
+    conditions:
+      - condition: template
+        value_template: >
+          {{ trigger.from_state is not none
+             and trigger.to_state.state not in ['unknown', 'unavailable'] }}
+    actions:
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.comfort_vote_selected
+        data:
+          option: "none"
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.comfort_vote
+    conditions:
+      - condition: template
+        value_template: "{{ states('input_select.comfort_vote_selected') not in ['none', 'unknown', 'unavailable'] }}"
+    sensor:
+      - name: Comfort vote
+        unique_id: energymanager_comfort_vote
+        icon: mdi:account-voice
+        state: "{{ states('input_select.comfort_vote_selected') | int }}"
+        attributes:
+          voted_at: "{{ states('input_text.comfort_vote_selected_at') }}"

@@ -61,6 +61,177 @@ views:
               {% if state_attr(s, 'missing') %}**Not available:** {{ state_attr(s, 'missing') }}
               {% else %}Headroom in the next hour: **{{ states(s) }} kWh**. Made {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%H:%M') if state_attr(s, 'made_at') else '?' }}; battery state of charge as of {{ as_local(as_datetime(state_attr(s, 'soc_recorded_at'))).strftime('%H:%M') if state_attr(s, 'soc_recorded_at') else '?' }}.{% endif %}
 
+      # S2, E27: how warm the house feels, one tap (homeassistant/packages/comfort.yaml).
+      - type: vertical-stack
+        cards:
+          - type: horizontal-stack
+            title: How warm does the house feel?
+            # Each button twice: with a check mark while it is the selected vote
+            # (input_select.comfort_vote_selected), and without.
+            cards:
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state: "-2"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_minus_2
+                  name: cool
+                  icon: mdi:check-circle
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_minus_2
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state_not: "-2"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_minus_2
+                  name: cool
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_minus_2
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state: "-1"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_minus_1
+                  name: slightly cool
+                  icon: mdi:check-circle
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_minus_1
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state_not: "-1"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_minus_1
+                  name: slightly cool
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_minus_1
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state: "0"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_0
+                  name: neutral
+                  icon: mdi:check-circle
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_0
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state_not: "0"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_0
+                  name: neutral
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_0
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state: "1"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_plus_1
+                  name: slightly warm
+                  icon: mdi:check-circle
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_plus_1
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state_not: "1"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_plus_1
+                  name: slightly warm
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_plus_1
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state: "2"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_plus_2
+                  name: warm
+                  icon: mdi:check-circle
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_plus_2
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.comfort_vote_selected
+                    state_not: "2"
+                card:
+                  type: button
+                  entity: input_button.comfort_vote_plus_2
+                  name: warm
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: input_button.press
+                    target:
+                      entity_id: input_button.comfort_vote_plus_2
+          - type: markdown
+            content: >-
+              {% set s = 'sensor.comfort_vote' %}{% set labels = {'-2': 'cool', '-1': 'slightly cool', '0': 'neutral', '1': 'slightly warm', '2': 'warm'} %}
+              {% set sel = states('input_select.comfort_vote_selected') %}{% set fin = state_attr('timer.comfort_vote', 'finishes_at') %}
+              {% if sel in labels and fin %}**{{ labels[sel] }}** is recorded at {{ as_local(as_datetime(fin)).strftime('%H:%M:%S') }}. Tap it again to cancel, or another one to change.
+              {% elif states(s) in ['unknown', 'unavailable'] %}No vote yet.
+              {% else %}{% set t = as_datetime(state_attr(s, 'voted_at')) %}{% set label = labels.get(states(s), states(s)) %}{% if (now() - states[s].last_updated).total_seconds() < 120 %}✓ Recorded: **{{ label }}**, {{ as_local(t).strftime('%H:%M') }}.{% else %}Last vote: **{{ label }}** ({{ states(s) }}), {{ as_local(t).strftime('%d.%m. %H:%M') }}.{% endif %}{% endif %}
+
       - type: entities
         title: Now
         entities:
