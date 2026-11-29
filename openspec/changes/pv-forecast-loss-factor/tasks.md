@@ -8,7 +8,7 @@
 
 ## 2. On the PC
 
-- [ ] 2.1 Test deploy with the principal's OK. Verify: the factor and the forecast for the third day on the PC, the 12.2 kW of 2026-11-29 recomputed; the run's duration.
+- [x] 2.1 Test deploy with the principal's OK. Verify: the factor and the forecast for the third day on the PC, the 12.2 kW of 2026-11-29 recomputed; the run's duration. 2026-11-29, deploy of 94ff183 at 16:39 UTC: the endpoint's forecast made at 16:39:19 peaks at 0.756 kWh per quarter hour on 2026-12-01 11 UTC (3.0 kW), against 12.2 kW before; the run's duration as in 1.3.
 
 ## 3. Hallway test
 
