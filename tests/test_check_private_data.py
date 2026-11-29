@@ -16,7 +16,7 @@ sys.path.insert(0, str(SCRIPT.parent))
 from check_private_data import find_kinds  # noqa: E402
 
 IP = "192." + "168.1.20"
-LAT, LON = "50." + "9123", "6." + "4012"
+LAT, LON = "50." + "8030", "6." + "4820"  # the centre of Düren, not the site
 JWT = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + ".abcdefghijklmnop"
 
 
