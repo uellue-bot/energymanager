@@ -32,3 +32,10 @@ What people said about working with the agents and the plugin, positive and nega
 - 2026-11-27 | negative | safety | Remote Control is wanted, but its security implications need mitigating; the controlled session needs wide privileges for reasons that are not clear | effect: ledger 2026-11-27 row 7
 - 2026-11-27 | positive | docs | The plain-English README worked, tested like a field test with adjustments where the reader got confused; the split between README and separate docs may need tuning later | effect: note in the ledger
 - 2026-11-27 | positive | messages | Message length fine | effect: Message size line
+- 2026-11-29 | positive | collaboration | Generally happy with the stretch | effect: none needed
+- 2026-11-29 | positive | github-workflow | The rebuilt pull request histories cost no effort, apart from having to ask for them | effect: ledger 2026-11-29 row 1
+- 2026-11-29 | negative | process | Hand-over steps need checklists or hooks to become human-friendly, as a person would use a checklist; for the werkstatt project | effect: ledger 2026-11-29 row 1
+- 2026-11-29 | neutral | process | Skipping the design step and the hallway test for the comfort-vote button showed why they are normally done | effect: ledger 2026-11-29 row 3
+- 2026-11-29 | positive | process | Deviating from a procedure on purpose, where it is small, bounded and cannot cause damage, gives a baseline that shows why the procedure exists; a feature tightly tied to human interaction is designed best with the person trying quick deploys | effect: ledger 2026-11-29 row 3 declined
+- 2026-11-29 | positive | debrief | Picking up what was lost in a stretch is why debriefs run regularly | effect: ledger 2026-11-29 row 7
+- 2026-11-29 | neutral | safety | Tests must not mix with real data collection; the fix is a better requirements analysis, an FMEA as the tool for "don't damage, endanger or hurt", not a rule or a hook | effect: ledger 2026-11-29 row 4, uellue-bot/skills#10

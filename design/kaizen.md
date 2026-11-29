@@ -59,6 +59,20 @@ Status 2026-11-27: the hand-over gates of row 1 were applied without being asked
 | 6 | Glossary entries for "heating period" (a week in which the heat pump actually heated) and "base temperature" (of the energy signature), read as one thing during review | GLOSSARY.md | small | accepted 2026-11-27; done, with the established sources for the base temperature. The principal chose the established term "heating season" (Heizperiode) over "heating period", with a note on the adjusted meaning; renamed in prose, the dashboard and comments, while the code's keys (`heating_period`, `periods`) stay |
 | 7 | Feedback on Remote Control (sharing screenshots and files worked very smoothly; the controlled session needs wide privileges for reasons that are not clear; to be mitigated), together with the open note on trusting agents compared with packages | uellue-bot/werkstatt#1 | small | posted 2026-11-27 at the principal's request |
 
+### 2026-11-29 (solar headroom, live state of charge, named-model forecasts, room thermometer, comfort votes)
+| # | Proposal | Destination | Effort | Decision / status |
+|---|---|---|---|---|
+| 1 | A hand-over checklist that runs without a request: history rebuilt by area before the PR text, tracker read before every pull request, deviations first, tests with skipped ones named, review findings listed, PR text and compare link, branch frozen after the link; a hook where a step can be checked. Cause: the principal asked twice in one day for the cleaned history, and the tracker was not read before three of five pull requests | uellue-bot/werkstatt#3 | medium | posted 2026-11-29 at the principal's yes, as a new issue (no existing one fitted) |
+| 2 | Inline Python that writes through a helper function's parameter got past the in-place-edit hook (four tracked files, 2026-11-28) | comment on uellue-bot/skills#8 | small | posted 2026-11-29; the principal: no local fix, wait until the hook can be taken from upstream in a properly designed form |
+| 3 | When the procedure is skipped ("build it directly"), a change people interact with still gets its flow in three lines before the build | AGENTS.md | small | declined 2026-11-29: skipping the procedure for something small and bounded was deliberate, a baseline that shows why the procedure exists; a feature tightly tied to human interaction is designed best with the principal trying quick deploys |
+| 4 | Testing a feature that writes to the live record without mixing tests and real data (three test votes of the agent's ended up in the record) | uellue-bot/skills#10 | small | changed 2026-11-29: not a rule or hook here, but part of the requirements analysis (an FMEA keeps "don't damage, endanger or hurt" in view, including how a feature is tested); posted as a new issue |
+| 5 | Record two decisions kept only in memory: the hallway-test deferral in `openspec/config.yaml`, which still requires the group, and the declined thermometer firmware update in the README | openspec/config.yaml, README | small | accepted 2026-11-29 (edited directly rather than as issues: one line each); done |
+| 6 | A hypothesis stated as fact, fourth occurrence, as evidence for uellue-bot/skills#7 | comment on uellue-bot/skills#7 | small | posted 2026-11-29 at the principal's yes |
+| 7 | The link between the control-strategy regression and issues #12, #4 and #16 lived only in chat (an unanswered question of 2026-11-27) | comments on uellue-bot/energymanager#12, #4, #16 | small | posted 2026-11-29 at the principal's request |
+| 8 | The private-data check (`tools/check_private_data.py`), which the principal found very useful, as the example for a general tool: rationale, requirement, spec, implementation, refinements and experience | uellue-bot/skills#11 | small | posted 2026-11-29 at the principal's request; where it lands in the end (skills or werkstatt) is for those projects to settle |
+
+Status 2026-11-29: from 2026-11-23 row 1, the PR text by area and the named skipped tests were applied unasked, the history rebuild and the tracker read before each pull request were not; the hook of row 3 blocked two inline edits and missed two; 2026-11-27 row 4 (one OK per workstream) was used throughout.
+
 ## Skill friction
 - 2026-11-21, update (first rollout): the step "work on a branch" assumes existing commits; in an empty repository the setup became the first commit on `main`. The rollout offers `AGENTS.md` without saying that Claude Code only reads `CLAUDE.md`, so an import is needed.
 - 2026-11-21, requirements: the principal answered in solution terms several times (loss functions, generic ODE core) and deferred many details "to practice". The frontier rounds worked, but the hand-over list grew long; a "deferred to practice" marker separate from [unknown] would fit this project better.
@@ -72,6 +86,8 @@ Status 2026-11-27: the hand-over gates of row 1 were applied without being asked
 - 2026-11-27, standing instructions: the debrief was offered three times in one session (before a merge, after it, and after two more merges), against "once per stretch"; what counts as a stretch is not defined.
 - 2026-11-27, hallway test: a README chapter was tested by a fresh reader with the principal's questions, by hand rather than through the skill; it worked. The skill has no ready form for "documentation for a named audience, with that audience's questions".
 - 2026-11-27, debrief: the decision inventory was added to the reader brief by hand for the third time; it belongs in the template.
+- 2026-11-29, walkthrough: not used where it would have paid off: the tap flow of the comfort votes and the household's choice of a start time in the solar headroom were found by the principal on the phone and by a README reader, after the build. When the person skips the procedure, nothing prompts a three-line walk-through.
+- 2026-11-29, debrief: the decision inventory added to the reader brief by hand a fourth time; the two decisions found outside the repository came from it.
 
 ## Notes for the next debrief
 - 2026-11-21: first rollout of kaizen 0.6.1-dev.2; no issue tracker yet, so no first look at issues (the first `/kaizen:sync` starts from here once a tracker exists). Settled 2026-11-23: first sync done.
@@ -83,3 +99,4 @@ Status 2026-11-27: the hand-over gates of row 1 were applied without being asked
 - 2026-11-27, the principal: the level of detail in the top-level README against separate docs may need tuning once docs beyond `design/` and the README exist; fine at this stage.
 - 2026-11-23: sync. Tracker read up to here: fork issues #1–#15, pull requests 1–13 on uellue/energymanager.
 - 2026-11-27: debrief. Tracker read up to here: fork issues #1–#16 (#16, the principal's "Calculate impact of changes", read only now), pull requests up to 19 on uellue/energymanager.
+- 2026-11-29: debrief. Tracker not read in this debrief; the last reads were in the session (issues #4, #12, #17 on 2026-11-28).
