@@ -29,7 +29,7 @@ rules:
     - State the blocking questions and on which assumptions the build may start
   tasks:
     - Every task names how it is verified; tests cite example IDs
-    - The last task group is a hallway test (kaizen hallway-test) with the scenarios as part of its coverage, before archive. Deferred by the principal on 2026-11-28 until the project goes beyond a one-off research deployment: the group is still written, marked deferred, and the change is archived anyway
+    - The last task group is a hallway test (kaizen hallway-test) with the scenarios as part of its coverage, before archive. Deferred by the principal on 2026-11-28 until the project goes beyond a one-off research deployment; the group is still written, marked deferred, and the change is archived anyway
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
