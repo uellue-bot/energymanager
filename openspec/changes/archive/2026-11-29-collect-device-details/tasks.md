@@ -11,21 +11,21 @@ The state polling (group 2) goes first: the next calibration is due between 2026
 
 - [x] 2.1 Read the five state objects once a minute (C4) and store them; record failures. Unit tests against a fake inverter (a local TCP server answering recorded frames) cover a normal read, a cut frame with retry, and an unreachable inverter (gap, failure recorded). Verify: tests cite E10 and E2.
 - [x] 2.2 Endpoint on 127.0.0.1 and `rest` sensor (C8); the dashboard shows the battery state machine and raw battery status. Verify: on the automation PC, both sensors have values within 2 minutes of start.
-- [ ] 2.3 Alert "collector state not read for 10 minutes" in `alerts.yaml`. Verify: stopping the collector for 15 minutes raises it on the phone; starting it clears it.
+- [ ] 2.3 Alert "collector state not read for 10 minutes" in `alerts.yaml`. Verify: stopping the collector for 15 minutes raises it on the phone; starting it clears it. Built and deployed; the check on the phone is deferred by the principal (2026-11-29) to a real outage or the step to production, since stopping the collector now would leave gaps in the record (uellue-bot/energymanager#21).
 - [x] 2.4 Check the load on the inverter: compare the integration's unavailable count over 24 h before and after the collector started. Verify: numbers in the hand-over; if worse, adjust C4 and say how.
 
 ## 3. Inverter logs (E11)
 
 - [x] 3.1 The backwards walk of C5, resumable, with the guard of 1.2. Unit tests against the fake inverter cover a walk to the end, a restart in the middle (no entry stored twice), and a repeated read (nothing changes). Verify: tests cite E11.
 - [x] 3.2 On the automation PC, read one day of `logger.minutes_soc_log_ts` and compare it with Home Assistant's state of charge for the same hours; note the inverter's clock zone in `design/research/rct-onecta-data.md`. Verify: the two agree within the 5-minute resolution once the zone is applied.
-- [ ] 3.3 Run the full import, then hourly reads. Verify: how far back the logs reach, the number of entries per series, and that the night to 2026-11-22 is covered; household load in Home Assistant has no gap over 2 minutes during the import.
-- [ ] 3.4 Alert "inverter log not read for 3 hours". Verify as in 2.3.
+- [x] 3.3 Run the full import, then hourly reads. Verify: how far back the logs reach, the number of entries per series, and that the night to 2026-11-22 is covered; household load in Home Assistant has no gap over 2 minutes during the import. Checked 2026-11-29 (in `log_record`, change inverter-clock-utc): 43 series, 599 273 entries; the 5-minute series reach back to 2026-08-25/27 (about 27 500 entries each), the daily series 791 entries; the night to 2026-11-22 is covered (120 entries of `logger.minutes_ebat_log_ts`, 20:00–06:00 UTC); 326 log-read failures in 24 h, each retried. Household load: longest gap 71 s in the 24 h after the start (2.4).
+- [ ] 3.4 Alert "inverter log not read for 3 hours". Verify as in 2.3. Built and deployed; check deferred as in 2.3.
 
 ## 4. Heat pump energy periods (E12)
 
 - [x] 4.1 The daily read of C7 with an all-or-nothing parse. Unit tests with a diagnostics document recorded on the automation PC, with identifiers replaced by placeholders, cover a normal day, a missing key (nothing stored, failure recorded) and a repeated read (no duplicate). Verify: tests cite E12.
 - [x] 4.2 On the automation PC, after two nights: twelve periods each for space heating and hot water per day, and their sums equal the integration's daily totals for those days. Verify: the numbers in the hand-over.
-- [ ] 4.3 Alert "heat pump periods missing for yesterday at 06:00". Verify: with the diagnostics URL pointed at a wrong entry, the alert is raised the next morning, or by calling the check directly.
+- [ ] 4.3 Alert "heat pump periods missing for yesterday at 06:00". Verify: with the diagnostics URL pointed at a wrong entry, the alert is raised the next morning, or by calling the check directly. Built and deployed; check deferred as in 2.3.
 
 ## 5. Documentation and review
 
