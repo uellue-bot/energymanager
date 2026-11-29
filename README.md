@@ -81,6 +81,17 @@ Runs as a container next to the archive, with its configuration in `<EM_DATA_DIR
      packages: !include_dir_named packages
    ```
 4. Check: `docker compose exec homeassistant python -m homeassistant --script check_config -c /config --info recorder` shows `auto_purge: False`, with `packages/recorder.yaml` as its source.
+5. Register the project's dashboard: add to `configuration.yaml` and restart; "Energymanager" then appears in the sidebar.
+   ```yaml
+   lovelace:
+     dashboards:
+       energy-manager:
+         mode: yaml
+         title: Energymanager
+         icon: mdi:home-lightning-bolt
+         show_in_sidebar: true
+         filename: dashboards/energymanager.yaml
+   ```
 
 The recorder keeps every measurement: its nightly purge is switched off.
 
@@ -213,7 +224,7 @@ tools/backup_from_host.sh <user>@<host> "/mnt/c/Users/<you>/OneDrive/energymanag
 
 Each run creates a folder named by the UTC time with one archive and its checksum. The script takes consistent snapshots of the collector's store, the forecast archive and Home Assistant's history while the stack runs (SQLite's own backup, not a file copy), adds the small data files in the data folder (`*.csv`, `*.tsv`, `deploy.log`, `unit/`, `weather-history/`), and checks the copy: checksum, unpacking, SQLite's integrity check of every store. Only a backup that passed all checks gets its final name; a failed run leaves a folder ending in `.partial`, or nothing. It changes nothing in the data folder and deletes no earlier backups. It needs ssh access to the host, room in the host user's home for about twice the stores' size, and reads the data folder from `.env` in the host's clone (`~/energymanager`, or `EM_BACKUP_CLONE`).
 
-Left out on purpose, because they hold credentials and can be recreated: the certificate authority (`tls/`; run `tools/local_tls.sh` again and install the new authority on the devices), Home Assistant's configuration (`.storage/`, `secrets.yaml`: set up the integrations and the phone app again as described above) and `.env` (from `.env.example`, with a new Home Assistant token for the collector).
+Left out on purpose, because they hold credentials and can be recreated: the certificate authority (`tls/`; run `tools/local_tls.sh` again and install the new authority on the devices), Home Assistant's configuration (`.storage/`, `secrets.yaml`: set up the integrations and the phone app again as described above), the Zigbee network (`zigbee.db`, which holds the network key: ZHA forms a new network, and the thermometers are paired again and renamed as described above) and `.env` (from `.env.example`, with a new Home Assistant token for the collector).
 
 To restore, with the stack stopped: unpack the archive; it holds one folder `energymanager-backup-<time>/`. Copy that folder's contents into the data folder (so that, for example, `collector/collector.sqlite` lands in `<EM_DATA_DIR>/collector/`), and give the copied files the owner of the files they replace: uid 1000, the user the archive and the collector run as. Whether Home Assistant's history continues seamlessly after its configuration was set up again has not been tried; the entities would have to come back under the same names.
 
