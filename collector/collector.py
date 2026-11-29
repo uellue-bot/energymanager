@@ -27,6 +27,7 @@ import os
 import socket
 import sqlite3
 import ssl
+import struct
 import threading
 import time
 import urllib.request
@@ -73,6 +74,25 @@ RETRY_PAUSE_S = 2
 LOG_INTERVAL_S = 10
 EMPTY_CONFIRMATIONS = 2
 HOUSEHOLD_LOAD = "sensor.rct_power_storage_consumer_power"
+# Offsets of the inverter's clock from UTC within one era differ by its drift only; a change of a
+# quarter of an hour or more starts a new era (change inverter-clock-utc, design 2).
+ERA_S = 900
+# A clock reading further from UTC than any time zone is a glitch, not a clock change; it is not
+# used to place entries (review of inverter-clock-utc).
+MAX_OFFSET_S = 14 * 3600 + 900
+# An answer over the overlap of a jump back with this many entries, all of the newer clock, may
+# have passed over older ones; it is recorded as a failure (answers hold up to 60).
+OVERLAP_FULL = 50
+# Clock changes before the collector recorded the clock (2026-11-22): (inverter timestamp from which
+# the later offset applies, by the later clock; offset before; offset after, s). The clock ran at
+# UTC+3 until the end of summer time on 2026-10-25 and at UTC+2 after, inferred from the
+# production-weighted mean hour of PV (design/research/pv-forecast-first-look.md), not recorded;
+# the hour assumed is the legal change, 01:00 UTC, which is 03:00 by the later clock. The second: the principal set the clock from UTC+2 (2 h 6 min fast) to UTC on 2026-11-29; the
+# first entry logged by the new clock is stamped 12:28:34 (a query of the inverter's log that day,
+# change inverter-clock-utc, design open question 1). The clock was then read only hourly, so the
+# readings alone bound the change to 47 minutes.
+KNOWN_CLOCK_CHANGES = ((int(datetime(2026, 10, 25, 3, tzinfo=timezone.utc).timestamp()), 10800, 7200),
+                       (1795955314, 7585, -3))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS state (
@@ -93,6 +113,34 @@ CREATE TABLE IF NOT EXISTS clock (
     inverter_ts INTEGER NOT NULL -- the inverter's clock (flash_rtc.time_stamp) at that moment; log
                                  -- entries carry this clock, which need not be UTC (2026-11-22: UTC+2)
 );
+-- The log entries since change inverter-clock-utc; log_entry holds those read before, unchanged.
+CREATE TABLE IF NOT EXISTS log_record (
+    series TEXT NOT NULL,       -- logger object, e.g. logger.minutes_soc_log_ts
+    ts INTEGER NOT NULL,        -- the entry's time by the inverter's clock when it was logged, unchanged
+    offset_s INTEGER NOT NULL,  -- that clock minus UTC then, in seconds
+    utc_ts INTEGER NOT NULL,    -- ts - offset_s: when the entry was logged, UTC
+    era INTEGER NOT NULL,       -- round(offset_s / 900): a clock change of a quarter of an hour or more
+    value REAL NOT NULL,
+    read_at TEXT NOT NULL,      -- UTC, ISO 8601
+    UNIQUE (series, ts, era)
+);
+CREATE INDEX IF NOT EXISTS log_record_utc ON log_record (series, utc_ts);
+-- The overlap after a jump of the clock back, read through for a series (design 5).
+CREATE TABLE IF NOT EXISTS log_overlap_done (
+    series TEXT NOT NULL,
+    run_first TEXT NOT NULL,    -- read_at of the first clock reading after the jump
+    at TEXT NOT NULL,
+    UNIQUE (series, run_first)
+);
+CREATE TRIGGER IF NOT EXISTS log_overlap_done_no_update BEFORE UPDATE ON log_overlap_done
+    BEGIN SELECT RAISE(ABORT, 'the collector database is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS log_overlap_done_no_delete BEFORE DELETE ON log_overlap_done
+    BEGIN SELECT RAISE(ABORT, 'the collector database is append-only'); END;
+CREATE INDEX IF NOT EXISTS log_record_read_at ON log_record (read_at);
+CREATE TRIGGER IF NOT EXISTS log_record_no_update BEFORE UPDATE ON log_record
+    BEGIN SELECT RAISE(ABORT, 'the collector database is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS log_record_no_delete BEFORE DELETE ON log_record
+    BEGIN SELECT RAISE(ABORT, 'the collector database is append-only'); END;
 CREATE TABLE IF NOT EXISTS log_walk_floor (
     series TEXT NOT NULL,       -- the oldest entry time an answer of the backwards walk contained, so the
     ts INTEGER NOT NULL,        -- walk moves on even when no entry of that answer could be stored (NaN)
@@ -150,6 +198,117 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")  # the endpoint reads while the loop writes
     conn.executescript(SCHEMA)
     return conn
+
+
+def era(offset_s: int) -> int:
+    return round(offset_s / ERA_S)
+
+
+def epoch(read_at: str) -> int:
+    return int(datetime.fromisoformat(read_at).timestamp())
+
+
+class Run:
+    """Consecutive clock readings in one era: its latest offset, first and last reading (UTC epoch)."""
+
+    def __init__(self, offset_s: int, first: int):
+        self.offset_s, self.first, self.last = offset_s, first, first
+
+
+_RUNS: dict = {}  # id(conn) -> (rowid of the last clock row seen, that row, [Run])
+
+
+def clock_runs(conn: sqlite3.Connection) -> list:
+    """The clock readings as runs of one era each, oldest first (design 4). Kept per connection
+    and extended with the rows added since, so the growing table is read once."""
+    seen, last_row, runs = _RUNS.get(id(conn), (0, None, []))
+    if seen and conn.execute("SELECT read_at, inverter_ts FROM clock WHERE rowid = ?",
+                             (seen,)).fetchone() != last_row:  # another store behind a reused id
+        seen, last_row, runs = 0, None, []
+    for rowid, read_at, inverter_ts in conn.execute(
+            "SELECT rowid, read_at, inverter_ts FROM clock WHERE rowid > ? ORDER BY rowid", (seen,)):
+        seen, last_row = rowid, (read_at, inverter_ts)
+        t = epoch(read_at)
+        offset = inverter_ts - t
+        if abs(offset) > MAX_OFFSET_S:
+            continue  # a glitch, e.g. a cut answer read as 0
+        if runs and era(runs[-1].offset_s) == era(offset):
+            runs[-1].offset_s, runs[-1].last = offset, t
+        else:
+            runs.append(Run(offset, t))
+    _RUNS[id(conn)] = (seen, last_row, runs)
+    return runs
+
+
+def known_offset(ts: int, offset_s: int) -> int:
+    """The offset, corrected for the clock changes before the clock was recorded."""
+    for change_ts, before, after in reversed(KNOWN_CLOCK_CHANGES):  # newest first, each on the last
+        if ts < change_ts and era(offset_s) == era(after):
+            offset_s += before - after  # keeps the drift of the reading
+    return offset_s
+
+
+def place(entries: list, runs: list, newest: int | None = None, state: dict | None = None) -> tuple:
+    """The offset of each entry of one answer, given in the inverter's order (newest logged first).
+
+    Each answer starts in run `newest` (default: the latest), since it lists the entries logged
+    last first. A rise of the timestamp from one entry to the next marks a jump of the clock back:
+    the entries after it belong to the previous run. Once a walk has seen that rise, an entry
+    stamped before the earliest entry of the newer run belongs to the previous run too. An entry
+    that would lie before the previous run ended belongs to that run (a jump forward). `state`
+    carries what the walk has seen from answer to answer. Returns ([(ts, value, offset_s)], state).
+    """
+    if not runs:
+        raise ValueError("no clock reading recorded")
+    newest = len(runs) - 1 if newest is None else newest
+    state = dict(state or {"floor": None, "rise": False})
+    i, out, previous = newest, [], None
+    for ts, value in entries:
+        if previous is not None and ts > previous and i > 0:
+            i -= 1
+            state["rise"] = state["rise"] or i == newest - 1
+        if i == newest and i > 0 and state["rise"] and ts < state["floor"]:
+            i -= 1
+        while i > 0 and ts - runs[i].offset_s < runs[i - 1].last:
+            i -= 1
+        if i == newest:
+            state["floor"] = ts if state["floor"] is None else min(state["floor"], ts)
+        out.append((ts, value, known_offset(ts, runs[i].offset_s)))
+        previous = ts
+    return out, state
+
+
+def jumps_back(runs: list) -> list:
+    """Indexes of the runs that began with the clock set back."""
+    return [k for k in range(1, len(runs)) if era(runs[k].offset_s) < era(runs[k - 1].offset_s)]
+
+
+def copy_log_entries(conn: sqlite3.Connection) -> int:
+    """Copy log_entry into log_record once, when log_record is still empty (design 3); log_entry
+    stays as it is. Rows read after a jump back whose timestamps both clock settings cover are left
+    to the catch-up, which reads them again from the inverter. Returns the number of rows copied."""
+    if conn.execute("SELECT 1 FROM log_record LIMIT 1").fetchone():
+        return 0
+    runs = clock_runs(conn)
+    offsets = dict(conn.execute("SELECT read_at, inverter_ts - CAST(strftime('%s', read_at) AS INTEGER) FROM clock"))
+    # Per jump back: rows read from the first reading after it, with timestamps between the new
+    # clock at the last reading before it and the old clock at the first reading after it.
+    windows = [(b.first, a.last + b.offset_s, b.first + a.offset_s)
+               for a, b in zip(runs, runs[1:]) if era(b.offset_s) < era(a.offset_s)]
+    rows = []
+    for series, ts, value, read_at in conn.execute("SELECT series, ts, value, read_at FROM log_entry"):
+        offset = offsets.get(read_at)
+        if offset is None or abs(offset) > MAX_OFFSET_S:
+            continue  # no usable clock reading of that query; cannot be placed
+        t = epoch(read_at)
+        if any(t >= read_from and lo <= ts <= hi for read_from, lo, hi in windows):
+            continue
+        offset = known_offset(ts, offset)
+        rows.append((series, ts, offset, ts - offset, era(offset), value, read_at))
+    with conn:
+        conn.executemany("INSERT OR IGNORE INTO log_record (series, ts, offset_s, utc_ts, era, value, read_at)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    return len(rows)
 
 
 class InverterError(Exception):
@@ -212,15 +371,16 @@ class Inverter:
             raise InverterError(f"{type(e).__name__}: {e}") from e
 
     def query_log(self, name: str, before: int) -> list:
-        """Entries of a log series logged before `before` (UNIX seconds), as (ts, value)."""
+        """Entries of a log series with a timestamp before `before` (the inverter's clock), as
+        (ts, value) in the inverter's order: newest logged first. After the clock was set back,
+        a timestamp can occur twice, once per clock setting (change inverter-clock-utc), so the
+        answer is neither sorted nor merged by timestamp, as rctclient's decoder would."""
         request = log_query_frame(name, before)  # refuses anything but logger.*
         oinfo = REGISTRY.get_by_name(name)
         payload = self._exchange(request, oinfo.object_id)
-        try:
-            _, table = decode_value(DataType.TIMESERIES, payload)
-        except Exception as e:
-            raise InverterError(f"decode {name}: {e}") from e
-        return sorted((int(t.timestamp()), float(v)) for t, v in table.items())
+        if len(payload) % 8 != 4:  # a start timestamp, then pairs of timestamp and value
+            raise InverterError(f"decode {name}: {len(payload)} bytes")
+        return [struct.unpack(">If", payload[k:k + 8]) for k in range(4, len(payload), 8)]
 
     def read(self, name: str):
         oinfo = REGISTRY.get_by_name(name)
@@ -271,14 +431,24 @@ def read_state(conn: sqlite3.Connection, inverter: Callable[[], Inverter], now: 
                         record_failure(conn, now, "state", f"{name}: {e}")
                     else:
                         pause(RETRY_PAUSE_S)
+        # The clock as well, so that a change of it is bounded to a minute (inverter-clock-utc).
+        clock_ts = None
+        if inv is not None:
+            try:
+                clock_ts = int(inv.read("flash_rtc.time_stamp"))
+            except (InverterError, TypeError, ValueError):
+                pass
     except _Unreachable as e:
         record_failure(conn, now, "state", str(e))
+        clock_ts = None
     finally:
         if inv is not None:
             inv.__exit__(None, None, None)
     with conn:
         conn.executemany("INSERT INTO state (read_at, object, value) VALUES (?, ?, ?)",
                          [(iso(now), name, value) for name, value in stored.items()])
+        if clock_ts is not None:
+            conn.execute("INSERT INTO clock (read_at, inverter_ts) VALUES (?, ?)", (iso(now), clock_ts))
     return stored
 
 
@@ -311,13 +481,15 @@ def _query(conn: sqlite3.Connection, inverter: Callable[[], Inverter], series: s
     except InverterError as e:
         record_failure(conn, now, "log", f"{series}: {e}")
         raise
-    return before, [(ts, v) for ts, v in entries if ts < before]
+    return before, [(ts, v) for ts, v in entries if ts < before], inverter_now
 
 
-def _store(conn: sqlite3.Connection, series: str, entries: list, now: datetime) -> int:
-    rows = [(series, ts, v, iso(now)) for ts, v in entries if math.isfinite(v)]
+def _store(conn: sqlite3.Connection, series: str, placed: list, now: datetime) -> int:
+    """Store (ts, value, offset_s) entries; returns how many were new."""
+    rows = [(series, ts, off, ts - off, era(off), v, iso(now)) for ts, v, off in placed if math.isfinite(v)]
     before_count = conn.total_changes
-    conn.executemany("INSERT OR IGNORE INTO log_entry (series, ts, value, read_at) VALUES (?, ?, ?, ?)", rows)
+    conn.executemany("INSERT OR IGNORE INTO log_record (series, ts, offset_s, utc_ts, era, value, read_at)"
+                     " VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
     return conn.total_changes - before_count
 
 
@@ -328,40 +500,74 @@ def walk_step(conn: sqlite3.Connection, inverter: Callable[[], Inverter], series
     Queries before the oldest time reached so far and marks the walk done when
     nothing older comes back. Timestamps follow the inverter's clock.
     """
-    floor = conn.execute("SELECT min(m) FROM (SELECT min(ts) AS m FROM log_entry WHERE series = ? "
+    floor = conn.execute("SELECT min(m) FROM (SELECT min(ts) AS m FROM log_record WHERE series = ? "
                          "UNION ALL SELECT min(ts) FROM log_walk_floor WHERE series = ?)",
                          (series, series)).fetchone()[0]
-    before, older = _query(conn, inverter, series, now,
-                           lambda clock: floor if floor is not None else clock + 60, True, pause)
+    before, older, _clock = _query(conn, inverter, series, now,
+                                   lambda clock: floor if floor is not None else clock + 60, True, pause)
     with conn:
         if not older:
             conn.execute("INSERT OR IGNORE INTO log_walk_done (series, at) VALUES (?, ?)", (series, iso(now)))
             return 0
         conn.execute("INSERT INTO log_walk_floor (series, ts, at) VALUES (?, ?, ?)",
                      (series, min(ts for ts, _v in older), iso(now)))
-        return _store(conn, series, older, now)
+        placed, _ = place(older, clock_runs(conn))
+        return _store(conn, series, placed, now)
 
 
 def catch_up_step(conn: sqlite3.Connection, inverter: Callable[[], Inverter], series: str, now: datetime,
                   cursor: dict, pause: Callable[[float], None] = time.sleep) -> bool:
-    """One query of the forward fill: from the inverter's present back to the newest stored entry.
+    """One query of the forward fill: from the inverter's present back to entries already stored.
 
-    Fills gaps of any length (host or collector down, inverter unreachable).
-    `cursor` keeps the position between calls; returns True when the series is
-    caught up.
+    Fills gaps of any length (host or collector down, inverter unreachable, the clock set back):
+    it reads on until an answer adds nothing and reaches the newest stored entry by UTC time
+    (change inverter-clock-utc, design 5). `cursor` keeps the position and the clock run between
+    calls; returns True when the series is caught up.
     """
-    position = cursor.setdefault(series, {
-        "target": conn.execute("SELECT max(ts) FROM log_entry WHERE series = ?", (series,)).fetchone()[0],
-        "before": None})
-    _before, older = _query(conn, inverter, series, now,
-                            lambda clock: position["before"] or clock + 60, False, pause)
+    if series not in cursor:
+        # A walk from the present, then one over the overlap of each jump back not yet read through.
+        runs = clock_runs(conn)
+        done = {r[0] for r in conn.execute("SELECT run_first FROM log_overlap_done WHERE series = ?", (series,))}
+        cursor[series] = {
+            "target": conn.execute("SELECT max(utc_ts) FROM log_record WHERE series = ?", (series,)).fetchone()[0],
+            "walks": [None] + [k for k in jumps_back(runs) if iso(datetime.fromtimestamp(runs[k].first, timezone.utc))
+                               not in done],
+            "before": None, "state": None}
+    position = cursor[series]
+    walk = position["walks"][0]
+    runs = clock_runs(conn)
+    if walk is None:
+        start = None
+    else:  # just above where the old clock can have got before it was set back
+        start = runs[walk].first + runs[walk - 1].offset_s + 60
+    _before, older, clock = _query(conn, inverter, series, now,
+                                   lambda c: position["before"] or (start if start is not None else c + 60),
+                                   False, pause)
+    placed, state = place(older, clock_runs(conn), walk, position["state"]) if older else ([], None)
     with conn:
-        _store(conn, series, older, now)
-    oldest = min((ts for ts, _v in older), default=None)
-    if oldest is None or position["target"] is None or oldest <= position["target"]:
-        del cursor[series]
-        return True
-    position["before"] = oldest
+        added = _store(conn, series, placed, now)
+    if walk is not None and len(placed) >= OVERLAP_FULL and all(off == runs[walk].offset_s for _t, _v, off in placed):
+        # Only entries of the newer clock: older ones in the overlap may have been passed over.
+        record_failure(conn, now, "log", f"{series}: overlap answer without entries of the older clock")
+    finished = not placed or position["target"] is None
+    if not finished:
+        ts, _v, offset = placed[-1]  # the oldest logged entry of the answer
+        finished = added == 0 and (walk is not None or ts - offset <= position["target"])
+    if finished:
+        if walk is not None and clock >= start:  # the new clock has passed the overlap: all of it was there
+            with conn:
+                conn.execute("INSERT OR IGNORE INTO log_overlap_done (series, run_first, at) VALUES (?, ?, ?)",
+                             (series, iso(datetime.fromtimestamp(runs[walk].first, timezone.utc)), iso(now)))
+        position["walks"].pop(0)
+        position["before"] = position["state"] = None
+        if not position["walks"]:
+            del cursor[series]
+            return True
+        return False
+    # From the present, on below the oldest timestamp; over an overlap, on from the entry logged
+    # first, so that both clocks' entries of the overlap come in the order they were logged.
+    position["before"] = min(e[0] for e in placed) if walk is None else placed[-1][0]
+    position["state"] = state
     return False
 
 
@@ -460,8 +666,8 @@ def status(conn: sqlite3.Connection) -> dict:
     # The state counts as read only when every core object was: the oldest of their latest reads.
     core = [latest[n]["read_at"] for n in CORE_STATE_OBJECTS if n in latest]
     last = min(core) if len(core) == len(CORE_STATE_OBJECTS) else None
-    last_log = conn.execute("SELECT max(read_at) FROM log_entry").fetchone()[0]
-    oldest = conn.execute("SELECT min(ts) FROM log_entry WHERE series LIKE 'logger.minutes_%'").fetchone()[0]
+    last_log = conn.execute("SELECT max(read_at) FROM log_record").fetchone()[0]
+    oldest = conn.execute("SELECT min(utc_ts) FROM log_record WHERE series LIKE 'logger.minutes_%'").fetchone()[0]
     latest_day = conn.execute("SELECT max(day) FROM energy_period").fetchone()[0]
     return {"state": latest,
             "last_success": {"state": last, "log": last_log, "energy_day": latest_day},
@@ -531,6 +737,9 @@ def main():
     ha = HomeAssistant(os.environ.get("EM_HA_URL", "http://localhost:8123"), os.environ["HA_TOKEN"],
                        os.environ.get("EM_HA_CAFILE") or None)
     conn = connect(db_path)
+    copied = copy_log_entries(conn)
+    if copied:
+        print(f"collector: copied {copied} log entries into log_record", flush=True)
     server = ThreadingHTTPServer((bind, port), make_handler(db_path))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"collector: {db_path}, endpoint http://{bind}:{port}/status", flush=True)
@@ -554,7 +763,7 @@ def main():
             elif clock >= next_log:
                 next_log = clock + LOG_INTERVAL_S
                 if clock >= next_catch_up_round:  # every hour, every series that has entries
-                    started = {r[0] for r in conn.execute("SELECT DISTINCT series FROM log_entry")}
+                    started = {r[0] for r in conn.execute("SELECT DISTINCT series FROM log_record")}
                     catch_up, next_catch_up_round = [s for s in LOG_SERIES if s in started], clock + 3600
                 pending = walk_pending(conn)
                 use_catch_up = bool(catch_up) and (turn % 2 == 0 or not pending)

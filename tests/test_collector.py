@@ -75,11 +75,19 @@ class FakeInverter:
                         frame = ReceiveFrame()
                         continue
                     if frame.command == Command.WRITE:  # a log query: entries before the timestamp
+                        # As the real inverter (2026-11-29): of the entries stamped before the
+                        # timestamp, the `chunk` logged last, newest logged first. `logs` lists
+                        # them in the order they were logged, so a timestamp may repeat after the
+                        # clock was set back.
                         before = int.from_bytes(frame.data, "big")
-                        older = [e for e in self.logs.get(oinfo.name, []) if e[0] < before][-self.chunk:]
+                        older = [e for e in self.logs.get(oinfo.name, []) if e[0] < before][-self.chunk:][::-1]
                         payload = struct.pack(">I", before) + b"".join(struct.pack(">If", ts, v) for ts, v in older)
-                    else:
-                        payload = encode_value(oinfo.response_data_type, self.values[oinfo.name])
+                    else:  # the clock reads T0 unless a test sets it
+                        value = self.values.get(oinfo.name, int(T0.timestamp())
+                                                if oinfo.name == "flash_rtc.time_stamp" else None)
+                        if value is None:
+                            raise KeyError(oinfo.name)
+                        payload = encode_value(oinfo.response_data_type, value)
                     answer = make_frame(command=Command.RESPONSE, id=frame.id, payload=payload)
                     if self.cut_left.get(oinfo.name, 0) > 0:
                         self.cut_left[oinfo.name] -= 1
@@ -293,7 +301,7 @@ class LogTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def entries(self):
-        return self.conn.execute("SELECT ts, value FROM log_entry WHERE series = ? ORDER BY ts", (SOC,)).fetchall()
+        return self.conn.execute("SELECT ts, value FROM log_record WHERE series = ? ORDER BY ts", (SOC,)).fetchall()
 
     def test_walk_to_the_end(self):
         """E11: the walk goes back until the inverter returns nothing older, then is marked done."""
@@ -343,7 +351,8 @@ class LogTest(unittest.TestCase):
     def test_long_gap_filled(self):
         """E11: a gap longer than one answer (host down for hours) is filled from the present back."""
         with self.conn:
-            self.conn.execute("INSERT INTO log_entry VALUES (?, ?, ?, ?)", (SOC, SOC_LOG[0][0], 0.57, "x"))
+            self.conn.execute("INSERT INTO log_record VALUES (?, ?, 0, ?, 0, ?, ?)",
+                              (SOC, SOC_LOG[0][0], SOC_LOG[0][0], 0.57, "x"))
         self.catch_up()
         self.assertEqual(len(self.entries()), 7)
 
@@ -369,6 +378,185 @@ class LogTest(unittest.TestCase):
         co.walk_step(self.conn, self.inv, SOC, T0, pause=lambda s: None)
         writes = [name for command, name in self.fake.commands if command == Command.WRITE]
         self.assertEqual(writes, [SOC])
+
+
+# A synthetic clock change like the one of 2026-11-29, three weeks later, clear of that day's
+# known boundary (collector.KNOWN_CLOCK_CHANGES).
+U = int(datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc).timestamp())
+OLD, NEW = 7585, -3  # the clock minus UTC before and after the principal set it to UTC (2026-11-29)
+
+
+def utc(t: int) -> datetime:
+    return datetime.fromtimestamp(t, timezone.utc)
+
+
+@unittest.skipIf(REGISTRY is None, "rctclient is not installed")
+class PlaceTest(unittest.TestCase):
+    """Change inverter-clock-utc, design 4: the offset of each entry of an answer."""
+
+    def runs(self, *readings):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE clock (read_at TEXT, inverter_ts INTEGER)")
+        conn.executemany("INSERT INTO clock VALUES (?, ?)", [(co.iso(utc(t)), t + off) for t, off in readings])
+        return co.clock_runs(conn)
+
+    def test_rise_marks_the_jump_back(self):
+        """Observed 2026-11-29: entries logged after the change first, then those logged before it."""
+        runs = self.runs((U, OLD), (U + 2400, NEW))
+        answer = [(U + 2100, 1.0), (U + 1800, 2.0), (U + 1500, 3.0), (U + 2100, 4.0), (U + 1800, 5.0)]
+        placed, state = co.place(answer, runs)
+        self.assertEqual([off for _ts, _v, off in placed], [NEW, NEW, NEW, OLD, OLD])
+        # The next answer of the same walk: the entry logged since comes first again, then one
+        # stamped before the earliest entry of the new clock, which the old clock logged.
+        placed, _ = co.place([(U + 1500, 3.0), (U - 600, 6.0)], runs, None, state)
+        self.assertEqual([off for _ts, _v, off in placed], [NEW, OLD])
+
+    def test_entry_before_the_previous_run_ended_belongs_to_it(self):
+        """A jump forward: an entry that would lie before the last reading of the old clock."""
+        runs = self.runs((U, 0), (U + 600, 3600))
+        placed, _ = co.place([(U + 4200, 1.0), (U - 300, 2.0)], runs)
+        self.assertEqual([off for _ts, _v, off in placed], [3600, 0])
+
+    def test_entries_from_before_the_clock_was_recorded(self):
+        """E11: entries logged before the end of summer time on 2026-10-25 are an hour further ahead."""
+        runs = self.runs((U - 7 * 86400, OLD))
+        oct24 = int(datetime(2026, 10, 24, 12, tzinfo=timezone.utc).timestamp())
+        oct26 = int(datetime(2026, 10, 26, 12, tzinfo=timezone.utc).timestamp())
+        placed, _ = co.place([(oct26, 1.0), (oct24, 2.0)], runs)
+        self.assertEqual([off for _ts, _v, off in placed], [OLD, OLD + 3600])
+
+    def test_the_change_of_2026_11_29_has_its_observed_boundary(self):
+        """Entries stamped before 12:28:34 by the new clock were logged by the old one."""
+        runs = self.runs((1795952858, OLD), (1795955658, NEW))  # the readings at 11:47:38 and 12:34:18 UTC
+        placed, _ = co.place([(1795955314, 1.0), (1795955100, 2.0)], runs)
+        self.assertEqual([off for _ts, _v, off in placed], [NEW, OLD])
+
+
+@unittest.skipIf(REGISTRY is None, "rctclient is not installed")
+class ClockChangeTest(unittest.TestCase):
+    """Change inverter-clock-utc: the inverter's clock set back by about two hours."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.tmp.name) / "c.sqlite")
+        self.conn = co.connect(self.path)
+        # 30 entries per answer: the 30 logged after the change fill the first answer exactly, the
+        # case in which no answer of the walk from the present shows the jump.
+        self.fake = FakeInverter({}, logs={SOC: []}, chunk=30)
+        self.inv = lambda: co.Inverter("127.0.0.1", self.fake.port)
+        self.logged = set()  # (UTC time, value) of every entry the inverter logged
+
+    def tearDown(self):
+        self.fake.close()
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def log(self, first: int, n: int, offset: int):
+        """n entries logged every 5 minutes from about UTC `first`, stamped by a clock `offset`
+        ahead, on that clock's 5-minute grid as the inverter stamps them."""
+        ts0 = ((first + offset) // 300 + 1) * 300
+        for k in range(n):
+            ts = ts0 + 300 * k
+            u = ts - offset
+            value = float(u - U)  # a different value for each moment, exact as a 32-bit float
+            self.fake.logs[SOC].append((ts, value))
+            self.logged.add((u, value))
+
+    def set_back(self):
+        """The clock set back at U + 120; the minute's state read records it at U + 130."""
+        with self.conn:
+            self.conn.execute("INSERT INTO clock VALUES (?, ?)", (co.iso(utc(U + 130)), U + 130 + NEW))
+        self.log(U + 300, 30, NEW)
+
+    def catch_up(self, at: int, offset: int):
+        self.fake.values["flash_rtc.time_stamp"] = at + offset
+        cursor, steps = {}, 0
+        while not co.catch_up_step(self.conn, self.inv, SOC, utc(at), cursor, pause=lambda s: None):
+            steps += 1
+            self.assertLess(steps, 100)
+
+    def stored(self):
+        return set(self.conn.execute("SELECT utc_ts, value FROM log_record WHERE series = ?", (SOC,)))
+
+    def test_clock_set_back_by_two_hours(self):
+        """Both sets are kept, each at its own UTC time, including equal inverter timestamps."""
+        self.log(U - 3 * 3600, 36, OLD)  # the last logged at U - 85, before the change
+        self.catch_up(U + 60, OLD)
+        self.catch_up(U + 90, OLD)
+        self.set_back()
+        self.catch_up(U + 9000, NEW)
+        self.assertEqual(self.stored(), self.logged)
+        stamps = [ts for (ts,) in self.conn.execute("SELECT ts FROM log_record WHERE series = ?", (SOC,))]
+        self.assertLess(len(set(stamps)), len(stamps))  # some inverter timestamps occur twice
+
+    def test_deployed_days_after_the_change(self):
+        """The migration of 2026-11-29: the old collector stored what it could, the copy leaves
+        the overlap out, and the catch-up reads it again from the inverter, also days later."""
+        self.log(U - 3 * 3600, 36, OLD)
+        with self.conn:
+            self.conn.execute("INSERT INTO clock VALUES (?, ?)", (co.iso(utc(U + 60)), U + 60 + OLD))
+        self.set_back()
+        self.log(U + 300 + 30 * 300, 40, NEW)  # three more hours under the new clock
+        # The old collector: every entry under its inverter timestamp once, the first read wins.
+        with self.conn:
+            first = {}
+            for ts, v in self.fake.logs[SOC]:
+                first.setdefault(ts, v)
+            self.conn.executemany("INSERT INTO log_entry VALUES (?, ?, ?, ?)",
+                                  [(SOC, ts, v, co.iso(utc(U + 60 if ts < U + 2000 else U + 9000)))
+                                   for ts, v in first.items()])
+            self.conn.execute("INSERT INTO clock VALUES (?, ?)", (co.iso(utc(U + 9000)), U + 9000 + NEW))
+        co.copy_log_entries(self.conn)
+        self.catch_up(U + 3 * 86400, NEW)  # deployed three days later
+        self.assertEqual(self.stored(), self.logged)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM log_overlap_done").fetchone()[0], 1)
+
+    def test_read_twice_across_a_clock_change(self):
+        """E11: reading again after the change stores nothing twice and changes nothing."""
+        self.log(U - 3 * 3600, 36, OLD)
+        self.catch_up(U + 60, OLD)
+        self.catch_up(U + 90, OLD)
+        self.set_back()
+        self.catch_up(U + 9000, NEW)
+        before = self.conn.execute("SELECT * FROM log_record ORDER BY rowid").fetchall()
+        self.catch_up(U + 9030, NEW)
+        self.assertEqual(self.conn.execute("SELECT * FROM log_record ORDER BY rowid").fetchall(), before)
+
+
+@unittest.skipIf(REGISTRY is None, "rctclient is not installed")
+class CopyTest(unittest.TestCase):
+    """Change inverter-clock-utc, design 3: log_entry copied into log_record once."""
+
+    def test_copy_once_and_leave_the_ambiguous_window_to_the_catch_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "c.sqlite")
+            conn = co.connect(path)
+            before, after = co.iso(utc(U)), co.iso(utc(U + 2700))  # clock set back in between
+            with conn:
+                conn.executemany("INSERT INTO clock VALUES (?, ?)", [(before, U + OLD), (after, U + 2700 + NEW)])
+                conn.executemany("INSERT INTO log_entry VALUES (?, ?, ?, ?)", [
+                    (SOC, U - 600 + OLD, 0.1, before),         # logged and read before the change
+                    (SOC, U + 2400 + NEW + 300, 0.2, after),   # read after it, stamp both clocks cover
+                    (SOC, U + OLD + 3000, 0.3, after),         # read after it, later than the old clock reached
+                ])
+            old = conn.execute("SELECT * FROM log_entry ORDER BY rowid").fetchall()
+            self.assertEqual(co.copy_log_entries(conn), 2)
+            rows = conn.execute("SELECT ts, offset_s, utc_ts, value FROM log_record ORDER BY utc_ts").fetchall()
+            self.assertEqual([(r[2], r[3]) for r in rows], [(U - 600, 0.1), (U + OLD + 3000 - NEW, 0.3)])
+            self.assertEqual(co.copy_log_entries(conn), 0)
+            self.assertEqual(conn.execute("SELECT * FROM log_entry ORDER BY rowid").fetchall(), old)
+            conn.close()
+
+    def test_glitched_clock_reading_is_not_used(self):
+        """A reading far from any time zone (e.g. a cut answer read as 0) places nothing."""
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE clock (read_at TEXT, inverter_ts INTEGER)")
+        conn.executemany("INSERT INTO clock VALUES (?, ?)", [
+            (co.iso(utc(U)), U + OLD), (co.iso(utc(U + 60)), 0), (co.iso(utc(U + 120)), U + 120 + OLD)])
+        runs = co.clock_runs(conn)
+        self.assertEqual([r.offset_s for r in runs], [OLD])
+        placed, _ = co.place([(U + OLD - 300, 1.0)], runs)
+        self.assertEqual(placed[0][2], OLD)
 
 
 def diagnostics(delivered="2026-12-20T05:10:00.000Z", yesterday_heating=None, today_heating=None, drop=None):

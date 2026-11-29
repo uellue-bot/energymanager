@@ -349,14 +349,14 @@ def inverter_days(collector_conn, start: date) -> dict[date, dict[str, float]]:
 
     The inverter stamps each daily entry 23:59:59 of its day by its own clock,
     which the collector keeps unchanged; the stamp's date is the day. That clock
-    runs at UTC+2 (design/research/rct-onecta-data.md), so in winter its day ends
-    one hour before local midnight; the temperature uses the local day, a
-    difference that weekly means make negligible.
+    ran at UTC+2 until 2026-11-29 and at UTC since (design/research/rct-onecta-data.md),
+    so its day ends one or two hours away from local midnight; the temperature uses
+    the local day, a difference that weekly means make negligible.
     """
     since = int(datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp())
     rows = collector_conn.execute(
-        f"SELECT series, ts, value FROM log_entry WHERE series IN ({','.join('?' * len(DAILY_SERIES))})"
-        " AND ts >= ? ORDER BY ts", (*DAILY_SERIES, since))  # the later entry of a date wins
+        f"SELECT series, ts, value FROM log_record WHERE series IN ({','.join('?' * len(DAILY_SERIES))})"
+        " AND ts >= ? ORDER BY ts, utc_ts", (*DAILY_SERIES, since))  # the later entry of a date wins
     days: dict[date, dict[str, float]] = {}
     for series, ts, value in rows:
         day = datetime.fromtimestamp(ts, timezone.utc).date()

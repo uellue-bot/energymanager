@@ -19,14 +19,18 @@ def collector(entries: dict[str, list[tuple[datetime, float]]]) -> sqlite3.Conne
     """A collector-like store: 5-minute records {series: [(UTC end, value)]}, stamped by an
     inverter clock OFFSET seconds ahead."""
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE log_entry (series TEXT, ts INTEGER, value REAL, read_at TEXT, UNIQUE (series, ts))")
-    conn.execute("CREATE TABLE clock (read_at TEXT, inverter_ts INTEGER)")
-    now = datetime(2026, 11, 27, 12, tzinfo=timezone.utc)
-    conn.execute("INSERT INTO clock VALUES (?, ?)", (fa.iso(now), int(now.timestamp()) + OFFSET))
+    conn.execute("CREATE TABLE log_record (series TEXT, ts INTEGER, offset_s INTEGER, utc_ts INTEGER,"
+                 " era INTEGER, value REAL, read_at TEXT, UNIQUE (series, ts, era))")
     for series, rows in entries.items():
-        conn.executemany("INSERT INTO log_entry VALUES (?, ?, ?, '')",
-                         [(series, int(t.timestamp()) + OFFSET, v) for t, v in rows])
+        for t, v in rows:
+            add(conn, series, int(t.timestamp()) + OFFSET, v, OFFSET)
     return conn
+
+
+def add(conn, series: str, ts: int, value: float, offset: int = 0) -> None:
+    """One entry as the collector stores it: the inverter's timestamp and its UTC time."""
+    conn.execute("INSERT INTO log_record VALUES (?, ?, ?, ?, ?, ?, '')",
+                 (series, ts, offset, ts - offset, round(offset / 900), value))
 
 
 def five_minutes(first: datetime, last: datetime, watts) -> list[tuple[datetime, float]]:
@@ -83,7 +87,15 @@ class LoadTest(unittest.TestCase):
         local_start = datetime(2026, 10, 29, tzinfo=BERLIN)
         watts = lambda end: 3000.0 if (end - timedelta(minutes=5)).astimezone(BERLIN).hour >= 12 else 1000.0
         conn = collector({hr.LOG_SERIES["load"]: five_minutes(local_start.astimezone(timezone.utc), now, watts)})
-        curves = hr.load_curves(conn, OFFSET, now, BERLIN)
+        curves = hr.load_curves(conn, now, BERLIN)
+        # The same record with the inverter's clock set from UTC+2 to UTC halfway (inverter-clock-utc):
+        # the entries keep their UTC times, so the curves do not move (E23, E24, E26 rely on them).
+        jumped = collector({})
+        change = datetime(2026, 11, 12, 12, 28, tzinfo=timezone.utc)
+        for t, v in five_minutes(local_start.astimezone(timezone.utc), now, watts):
+            offset = OFFSET if t < change else -3
+            add(jumped, hr.LOG_SERIES["load"], int(t.timestamp()) + offset, v, offset)
+        self.assertEqual(hr.load_curves(jumped, now, BERLIN), curves)
         for kind in ("weekday", "weekend"):
             self.assertAlmostEqual(sum(curves[kind]), 1.0)
             self.assertAlmostEqual(curves[kind][0], 0.25 / (12 * 1 + 12 * 3))
@@ -129,11 +141,10 @@ class LoadTest(unittest.TestCase):
                                                        lambda end: 1000.0)}
         coll = collector(entries)
         for d, wh in days.items():
-            coll.execute("INSERT INTO log_entry VALUES (?, ?, ?, '')",
-                         ("logger.day_eload_log_ts",
-                          int(datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc).timestamp()), wh))
+            add(coll, "logger.day_eload_log_ts",
+                int(datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc).timestamp()), wh)
         start = datetime(2026, 11, 27, 23, tzinfo=timezone.utc)  # local midnight of Saturday the 28th
-        loads, fit = hr.expected_load(conn, coll, OFFSET, start, 192, now, BERLIN)
+        loads, fit = hr.expected_load(conn, coll, start, 192, now, BERLIN)
         saturday, sunday = loads[:96], loads[96:]
         self.assertEqual(fit["base_temperature_c"], 14)
         self.assertGreater(sum(saturday), sum(sunday))
@@ -156,11 +167,11 @@ class CorrectionTest(unittest.TestCase):
     def test_production_above_forecast_scales_the_rest_of_today(self):
         """Task 1.4: 1.5 times the forecast by noon gives a factor of 1.5."""
         daylight = lambda end: 1500.0 if 7 <= (end - timedelta(minutes=5)).hour < 16 else 0.0
-        self.assertAlmostEqual(hr.correction_factor(self.store(daylight), OFFSET, self.hourly, self.now, BERLIN), 1.5)
+        self.assertAlmostEqual(hr.correction_factor(self.store(daylight), self.hourly, self.now, BERLIN), 1.5)
 
     def test_below_one_kwh_nothing_is_scaled(self):
         little = lambda end: 50.0 if 7 <= (end - timedelta(minutes=5)).hour < 16 else 0.0
-        self.assertIsNone(hr.correction_factor(self.store(little), OFFSET, self.hourly, self.now, BERLIN))
+        self.assertIsNone(hr.correction_factor(self.store(little), self.hourly, self.now, BERLIN))
 
 
 class BatteryTest(unittest.TestCase):
@@ -271,10 +282,9 @@ def world(now: datetime, pv_today_w: float = 0.0):
     })
     for k in range(60):
         d = first + timedelta(days=k)
-        coll.execute("INSERT INTO log_entry VALUES (?, ?, ?, '')",
-                     ("logger.day_eload_log_ts", int(datetime(d.year, d.month, d.day, 23, 59, 59,
-                                                              tzinfo=timezone.utc).timestamp()),
-                      (10 + 2 * max(0.0, 14 - float(k % 15))) * 1000))
+        add(coll, "logger.day_eload_log_ts",
+            int(datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc).timestamp()),
+            (10 + 2 * max(0.0, 14 - float(k % 15))) * 1000)
     return arch, coll
 
 
@@ -287,15 +297,15 @@ class LiveSocTest(unittest.TestCase):
     def test_live_value_preferred_when_fresh(self):
         """The collector's minute read of battery.soc is used instead of the hour-old record."""
         self.conn.execute("INSERT INTO state VALUES (?, 'battery.soc', 0.62)", (fa.iso(self.now - timedelta(seconds=40)),))
-        self.assertEqual(hr.latest_soc(self.conn, OFFSET, self.now), (self.now - timedelta(seconds=40), 0.62))
+        self.assertEqual(hr.latest_soc(self.conn, self.now), (self.now - timedelta(seconds=40), 0.62))
 
     def test_stale_live_value_falls_back_to_the_record(self):
         self.conn.execute("INSERT INTO state VALUES (?, 'battery.soc', 0.62)", (fa.iso(self.now - timedelta(minutes=9)),))
-        self.assertEqual(hr.latest_soc(self.conn, OFFSET, self.now)[1], 0.5)
+        self.assertEqual(hr.latest_soc(self.conn, self.now)[1], 0.5)
 
     def test_store_without_state_table_uses_the_record(self):
         conn = collector({hr.LOG_SERIES["soc"]: [(self.now - timedelta(hours=1), 0.5)]})
-        self.assertEqual(hr.latest_soc(conn, OFFSET, self.now)[1], 0.5)
+        self.assertEqual(hr.latest_soc(conn, self.now)[1], 0.5)
 
 
 class ForecastTest(unittest.TestCase):

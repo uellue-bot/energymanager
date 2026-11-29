@@ -359,12 +359,14 @@ def collector_store(path: str, days: dict) -> sqlite3.Connection:
     """A collector-like store with the inverter's daily logs:
     {date: (load, import, feed-in, PV input A, PV input B) in Wh}."""
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE log_entry (series TEXT NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL,"
-                 " read_at TEXT NOT NULL, UNIQUE (series, ts))")
+    conn.execute("CREATE TABLE log_record (series TEXT NOT NULL, ts INTEGER NOT NULL, offset_s INTEGER NOT NULL,"
+                 " utc_ts INTEGER NOT NULL, era INTEGER NOT NULL, value REAL NOT NULL, read_at TEXT NOT NULL,"
+                 " UNIQUE (series, ts, era))")
     for day, values in days.items():
         ts = int(datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
         for series, sign, value in zip(fa.DAILY_SERIES, (1, 1, -1, 1, 1), values):
-            conn.execute("INSERT INTO log_entry VALUES (?, ?, ?, '')", (series, ts, sign * value))
+            conn.execute("INSERT INTO log_record VALUES (?, ?, 7200, ?, 8, ?, '')",
+                         (series, ts, ts - 7200, sign * value))
     conn.commit()
     return conn
 
@@ -555,7 +557,7 @@ class ControlStrategyTest(ArchiveCase):
 
     def test_a_missing_daily_value_drops_the_week(self):
         monday = int(datetime(2025, 3, 3, 23, 59, 59, tzinfo=timezone.utc).timestamp())
-        self.collector.execute("DELETE FROM log_entry WHERE series = 'logger.day_egrid_feed_log_ts'"
+        self.collector.execute("DELETE FROM log_record WHERE series = 'logger.day_egrid_feed_log_ts'"
                                " AND ts = ?", (monday,))
         self.collector.commit()
         self.assertEqual(fa.control_strategy_weeks(self.conn, self.collector, 0.30, 0.08, BERLIN), [])

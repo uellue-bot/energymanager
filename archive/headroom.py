@@ -54,26 +54,17 @@ def floor_step(t: datetime) -> datetime:
 
 # --- the inverter's 5-minute records -------------------------------------------------------
 
-def clock_offset_s(collector_conn) -> int:
-    """The inverter's clock minus UTC, in seconds, at the collector's latest query (table clock)."""
-    row = collector_conn.execute(
-        "SELECT inverter_ts - CAST(strftime('%s', read_at) AS INTEGER) FROM clock"
-        " ORDER BY read_at DESC LIMIT 1").fetchone()
-    if row is None:
-        raise Missing("the collector has not recorded the inverter's clock")
-    return row[0]
-
-
-def records(collector_conn, series: str, since: datetime, offset_s: int) -> list[tuple[datetime, float]]:
+def records(collector_conn, series: str, since: datetime) -> list[tuple[datetime, float]]:
     """(UTC end of the 5 minutes, value) of one 5-minute series from `since` on. The values of
-    the energy series are mean power in W over the 5 minutes (value / 12 = Wh)."""
+    the energy series are mean power in W over the 5 minutes (value / 12 = Wh). The collector
+    stores each entry's UTC time, placed by the inverter's clock when it was logged."""
     rows = collector_conn.execute(
-        "SELECT ts, value FROM log_entry WHERE series = ? AND ts > ? ORDER BY ts",
-        (series, int(since.timestamp()) + offset_s))
-    return [(datetime.fromtimestamp(ts - offset_s, timezone.utc), v) for ts, v in rows]
+        "SELECT utc_ts, value FROM log_record WHERE series = ? AND utc_ts > ? ORDER BY utc_ts",
+        (series, int(since.timestamp())))
+    return [(datetime.fromtimestamp(ts, timezone.utc), v) for ts, v in rows]
 
 
-def latest_soc(collector_conn, offset_s: int, now: datetime) -> tuple[datetime, float]:
+def latest_soc(collector_conn, now: datetime) -> tuple[datetime, float]:
     """(UTC time, state of charge as a fraction): the live value the collector reads every
     minute if it is at most LIVE_SOC_AGE old, else the latest of the inverter's 5-minute
     records, which reach the store with the hourly catch-up."""
@@ -86,14 +77,14 @@ def latest_soc(collector_conn, offset_s: int, now: datetime) -> tuple[datetime, 
         t = fa.parse_time(live[0])
         if timedelta(0) <= now - t <= LIVE_SOC_AGE:
             return t, live[1]
-    row = collector_conn.execute("SELECT ts, value FROM log_entry WHERE series = ? ORDER BY ts DESC LIMIT 1",
+    row = collector_conn.execute("SELECT utc_ts, value FROM log_record WHERE series = ? ORDER BY utc_ts DESC LIMIT 1",
                                  (LOG_SERIES["soc"],)).fetchone()
     if row is None:
         raise Missing("no state of charge recorded")
-    t = datetime.fromtimestamp(row[0] - offset_s, timezone.utc)
+    t = datetime.fromtimestamp(row[0], timezone.utc)
     if now - t > MAX_RECORD_AGE:
         raise Missing(f"the latest state of charge is from {fa.iso(t)}")
-    if t > now:  # e.g. the inverter's clock was set back and its older records now look ahead
+    if t > now:  # placed wrongly, e.g. across a clock change the collector could not bound
         raise Missing(f"the latest state of charge is stamped in the future ({fa.iso(t)})")
     return t, row[1]
 
@@ -104,7 +95,7 @@ def day_type(d: date) -> str:
     return "weekend" if d.weekday() >= 5 else "weekday"
 
 
-def load_curves(collector_conn, offset_s: int, now: datetime, tz: ZoneInfo) -> dict[str, list[float]]:
+def load_curves(collector_conn, now: datetime, tz: ZoneInfo) -> dict[str, list[float]]:
     """Per day type, the mean share of each 15-minute slot of the local day in the day's load,
     over the last CURVE_DAYS complete local days (design decision 3). Days without all 288
     records, or with a clock change, are left out."""
@@ -113,7 +104,7 @@ def load_curves(collector_conn, offset_s: int, now: datetime, tz: ZoneInfo) -> d
     start = datetime(first.year, first.month, first.day, tzinfo=tz)
     per_day: dict[date, list[float]] = {}
     counts: dict[date, int] = {}
-    for end, w in records(collector_conn, LOG_SERIES["load"], start, offset_s):
+    for end, w in records(collector_conn, LOG_SERIES["load"], start):
         local = (end - timedelta(minutes=5)).astimezone(tz)
         d = local.date()
         if d >= today:
@@ -183,7 +174,7 @@ def forecast_day_mean(temps: dict[datetime, float], day: date, tz: ZoneInfo) -> 
     return sum(values) / len(values) if len(values) >= 20 else None
 
 
-def expected_load(conn, collector_conn, offset_s: int, start: datetime, n: int, now: datetime,
+def expected_load(conn, collector_conn, start: datetime, n: int, now: datetime,
                   tz: ZoneInfo) -> tuple[list[float], dict]:
     """Expected household load in kWh for n steps from `start`, and the fit's figures."""
     temps = forecast_temperatures(conn, now)
@@ -193,7 +184,7 @@ def expected_load(conn, collector_conn, offset_s: int, start: datetime, n: int, 
         if "load" in e and t is not None and d < now.astimezone(tz).date():
             history.append((t, e["load"]))
     constant, slope, base = fit_daily_load(history)
-    curves = load_curves(collector_conn, offset_s, now, tz)
+    curves = load_curves(collector_conn, now, tz)
     loads = []
     for k in range(n):
         local = (start + k * STEP).astimezone(tz)
@@ -250,7 +241,7 @@ def pv_steps(hourly: dict[datetime, float], start: datetime, n: int) -> list[flo
     return out
 
 
-def correction_factor(collector_conn, offset_s: int, hourly: dict[datetime, float], now: datetime,
+def correction_factor(collector_conn, hourly: dict[datetime, float], now: datetime,
                       tz: ZoneInfo) -> float | None:
     """Actual ÷ forecast PV of today so far, over the whole hours recorded (design decision 8);
     None below CORRECTION_MIN_KWH of actual production."""
@@ -259,7 +250,7 @@ def correction_factor(collector_conn, offset_s: int, hourly: dict[datetime, floa
     actual: dict[datetime, float] = {}
     counts: dict[datetime, int] = {}
     for key in ("pv_a", "pv_b"):
-        for end, w in records(collector_conn, LOG_SERIES[key], midnight, offset_s):
+        for end, w in records(collector_conn, LOG_SERIES[key], midnight):
             hour = (end - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
             actual[hour] = actual.get(hour, 0.0) + w / 12
             if key == "pv_a":
@@ -326,16 +317,15 @@ def headroom(pv: list[float], load: list[float], soc: float, windows: int, first
 def forecast(conn, collector_conn, now: datetime, kwp: float, tz: ZoneInfo) -> dict:
     """The headroom forecast for the 48 h from the current 15-minute step, with and without the
     correction from today's production. Raises Missing when an input is missing or stale."""
-    offset = clock_offset_s(collector_conn)
-    soc_time, soc = latest_soc(collector_conn, offset, now)
+    soc_time, soc = latest_soc(collector_conn, now)
     first = floor_step(now)
     start = floor_step(soc_time)  # simulate from the latest record, over the gap until now
     skip = int((first - start) / STEP)
     n = skip + STEPS + WINDOW - 1
     hourly = hourly_pv(conn, now, kwp)
     pv = pv_steps(hourly, start, n)
-    load, fit = expected_load(conn, collector_conn, offset, start, n, now, tz)
-    factor = correction_factor(collector_conn, offset, hourly, now, tz)
+    load, fit = expected_load(conn, collector_conn, start, n, now, tz)
+    factor = correction_factor(collector_conn, hourly, now, tz)
     today = now.astimezone(tz).date()
     pv_corr = [p * factor if factor is not None and (start + k * STEP).astimezone(tz).date() == today else p
                for k, p in enumerate(pv)]

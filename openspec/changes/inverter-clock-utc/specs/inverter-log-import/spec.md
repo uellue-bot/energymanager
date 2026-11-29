@@ -10,8 +10,8 @@ Every reader of the inverter's log entries SHALL place each entry at the UTC tim
 - **THEN** each entry of the day before is placed at the same UTC time as before the change, and the household's daily load curve keeps its morning peak at the same hours
 
 #### Scenario: Entry read just after a jump back
-- **WHEN** an entry logged shortly before the clock was set back is read after the change, so that its timestamp lies later than the inverter's clock at the query (assumed)
-- **THEN** it is placed by the offset before the change
+- **WHEN** the inverter answers a query after the clock was set back with the entries logged since, followed by entries logged before the change with the same or later timestamps (observed 2026-11-29)
+- **THEN** the entries logged before the change are placed by the offset before it, and those logged since by the offset after it
 
 #### Scenario: Entries from before the clock was recorded
 - **WHEN** entries logged before 2026-11-22, the first recorded clock reading, are read (E11)

@@ -13,9 +13,9 @@ error, correlation; the same per hour; "tomorrow like today" as a baseline.
 error shows as a constant difference.
 
 Forecast PV = global tilted irradiance (W/m², roof plane) × EM_KWP / 1000, without losses.
-Open-Meteo labels each hourly value by the end of its hour. The inverter's clock follows
-local time (it jumped an hour back on 2026-10-25), so records from before the latest clock
-change are shifted by the change of the UTC offset in TZ (default Europe/Berlin).
+Open-Meteo labels each hourly value by the end of its hour. The inverter's records are read
+at the UTC time the collector placed them at, across the inverter's clock changes (change
+inverter-clock-utc).
 """
 import json
 import math
@@ -24,7 +24,6 @@ import sqlite3
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 sys.path.insert(0, "/app")
 import headroom as hr  # noqa: E402
@@ -52,7 +51,6 @@ def utc_hour(d, hh):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "stats"
     kwp = float(os.environ["EM_KWP"])
-    tz = ZoneInfo(os.environ.get("TZ", "Europe/Berlin"))
     fc = sqlite3.connect("file:/data/forecasts.sqlite?mode=ro", uri=True)
     col = sqlite3.connect("file:/collector/collector.sqlite?mode=ro", uri=True)
 
@@ -61,13 +59,10 @@ def main():
     h = json.loads(row[0])["hourly"]
     labels = [datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in h["time"]]
 
-    offset = hr.clock_offset_s(col)
-    now_utcoffset = datetime.now(tz).utcoffset()
     # Measured Wh per hour [start, start + 1 h), from the 5-minute mean powers of both inputs.
     hourly_meas, count = defaultdict(float), defaultdict(int)
     for key in ("pv_a", "pv_b"):
-        for t, w in hr.records(col, hr.LOG_SERIES[key], SINCE, offset):
-            t -= t.astimezone(tz).utcoffset() - now_utcoffset
+        for t, w in hr.records(col, hr.LOG_SERIES[key], SINCE):
             start = (t - timedelta(minutes=5)).replace(minute=0, second=0)
             hourly_meas[start] += w / 12
             if key == "pv_a":
@@ -94,7 +89,7 @@ def main():
 
     full_days = sorted({s.date() for s in complete
                         if all(utc_hour(s.date(), hh) in complete for hh in range(24))})
-    print(f"clock offset {offset} s; full days with measurements: {len(full_days)} "
+    print(f"full days with measurements: {len(full_days)} "
           f"({full_days[0]} to {full_days[-1]})")
     meas_day = {d: sum(hourly_meas[utc_hour(d, hh)] for hh in range(24)) / 1000 for d in full_days}
 
