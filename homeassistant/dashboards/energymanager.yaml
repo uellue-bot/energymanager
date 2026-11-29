@@ -238,7 +238,11 @@ views:
           - entity: sensor.upper_corridor_temperature
             name: Room (upper floor corridor)
           - entity: sensor.upper_corridor_humidity
-            name: Room humidity
+            name: Room humidity (upper floor corridor)
+          - entity: sensor.dining_room_temperature
+            name: Room (ground floor dining room)
+          - entity: sensor.dining_room_humidity
+            name: Room humidity (ground floor dining room)
           - entity: sensor.altherma_climatecontrol_aussentemperatur
             name: Outdoor (Daikin)
           - entity: sensor.altherma_climatecontrol_austrittswasser_temperatur
@@ -267,6 +271,12 @@ views:
             name: Heat pump today, heating
           - entity: sensor.altherma_domestichotwatertank_taglicher_stromverbrauch_heizung
             name: Heat pump today, hot water
+          - entity: sensor.rct_power_storage_generator_a_energy_production_day
+            name: Solar today
+          - entity: sensor.rct_power_storage_inverter_energy_production_day
+            name: Inverter output today (solar and battery)
+          - entity: sensor.rct_power_storage_consumer_energy_consumption_day
+            name: Household consumption today
           - entity: sensor.rct_power_storage_grid_energy_consumption_day
             name: Grid import today
           - entity: sensor.rct_power_storage_grid_energy_production_day
@@ -277,13 +287,15 @@ views:
         hours_to_show: 48
         entities:
           - entity: sensor.upper_corridor_temperature
-            name: Room (upper floor corridor)
+            name: Corridor
+          - entity: sensor.dining_room_temperature
+            name: Dining room
           - entity: sensor.altherma_climatecontrol_aussentemperatur
             name: Outdoor
           - entity: sensor.altherma_climatecontrol_austrittswasser_temperatur
-            name: Leaving water (floor or tank)
+            name: Leaving water
           - entity: sensor.altherma_domestichotwatertank_tanktemperatur
-            name: Hot-water tank
+            name: Tank
 
       - type: history-graph
         title: Electricity, 48 h
