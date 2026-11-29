@@ -39,6 +39,9 @@ CURVE_DAYS = 28
 MIN_CURVE_DAYS = 2  # per day type
 MIN_FIT_DAYS = 28
 CORRECTION_MIN_KWH = 1.0
+LOSS_DAYS = 14  # window for Open-Meteo's loss factor (change pv-forecast-loss-factor)
+MIN_LOSS_HOURS = 24
+MIN_HOUR_KWH = 2.0  # an hour of day's summed estimate below this takes the overall factor
 LOG_SERIES = {"load": "logger.minutes_eload_log_ts", "pv_a": "logger.minutes_ea_log_ts",
               "pv_b": "logger.minutes_eb_log_ts", "soc": "logger.minutes_soc_log_ts"}
 
@@ -199,29 +202,62 @@ def expected_load(conn, collector_conn, start: datetime, n: int, now: datetime,
 
 # --- expected PV ---------------------------------------------------------------------------
 
-def hourly_pv(conn, now: datetime, kwp: float) -> dict[datetime, float]:
+def measured_pv(collector_conn, since: datetime) -> dict[datetime, float]:
+    """Wh produced per UTC hour since `since`, both PV inputs, only hours with all twelve
+    5-minute records of input A."""
+    actual: dict[datetime, float] = {}
+    counts: dict[datetime, int] = {}
+    for key in ("pv_a", "pv_b"):
+        for end, w in records(collector_conn, LOG_SERIES[key], since):
+            hour = (end - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
+            actual[hour] = actual.get(hour, 0.0) + w / 12
+            if key == "pv_a":
+                counts[hour] = counts.get(hour, 0) + 1
+    return {h: v for h, v in actual.items() if counts.get(h) == 12}
+
+
+def loss_factors(conn, collector_conn, now: datetime, kwp: float) -> dict[int, float]:
+    """Per UTC hour of day, measured ÷ Open-Meteo's lossless estimate over the last LOSS_DAYS,
+    each hour against the issue fetched last before it began, at most 1; an hour of day whose
+    estimates sum to less than MIN_HOUR_KWH takes the factor over all hours (change
+    pv-forecast-loss-factor, design 1, 2, 4, 5)."""
+    measured = measured_pv(collector_conn, now - timedelta(days=LOSS_DAYS))
+    parsed: dict[str, dict[datetime, float]] = {}
+    produced: dict[int, float] = {}
+    estimated: dict[int, float] = {}
+    hours = 0
+    for hour, wh in measured.items():
+        issue = fa.latest_before(conn, fa.OPEN_METEO, hour)
+        if issue is None:
+            continue
+        if issue["fetched_at"] not in parsed:
+            parsed[issue["fetched_at"]] = fa.open_meteo_hourly_wh(issue["body"], kwp)
+        estimate = parsed[issue["fetched_at"]].get(hour, 0.0)
+        if estimate > 0:
+            produced[hour.hour] = produced.get(hour.hour, 0.0) + wh
+            estimated[hour.hour] = estimated.get(hour.hour, 0.0) + estimate
+            hours += 1
+    if hours < MIN_LOSS_HOURS:
+        raise Missing(f"only {hours} hours to compare Open-Meteo's estimate with production")
+    overall = min(1.0, sum(produced.values()) / sum(estimated.values()))
+    return {h: min(1.0, produced[h] / estimated[h]) if estimated.get(h, 0.0) >= MIN_HOUR_KWH * 1000 else overall
+            for h in range(24)}
+
+
+def hourly_pv(conn, collector_conn, now: datetime, kwp: float) -> dict[datetime, float]:
     """Wh per UTC hour from the latest forecast.solar issue; hours it lacks from the latest
-    Open-Meteo estimate, scaled by forecast.solar ÷ Open-Meteo over the hours both have, since
-    the Open-Meteo estimate has no losses (design decision 2)."""
+    Open-Meteo estimate times its measured loss factor for that hour of day; no hour above the
+    peak power (change pv-forecast-loss-factor)."""
     fs = fa.latest_before(conn, fa.FORECAST_SOLAR, now)
     om = fa.latest_before(conn, fa.OPEN_METEO, now)
     fresh = [i for i in (fs, om) if i is not None and now - fa.parse_time(i["fetched_at"]) <= MAX_FORECAST_AGE]
     if not fresh:
         raise Missing("no PV forecast from the last 6 hours")
-    if fs is None:
-        raise Missing("no forecast.solar issue to scale Open-Meteo's estimate to")
     meteo = fa.open_meteo_hourly_wh(om["body"], kwp) if om in fresh else {}
-    # The scale comes from the latest forecast.solar issue even when it is older than 6 h,
-    # compared with the Open-Meteo issue fetched with it; only fresh values are used.
-    scaling_solar = fa.forecast_solar_hourly_wh(fs["body"])
-    paired = fa.latest_before(conn, fa.OPEN_METEO, fa.parse_time(fs["fetched_at"])) or om
-    scaling_meteo = fa.open_meteo_hourly_wh(paired["body"], kwp) if paired else {}
-    both = [h for h in scaling_solar if scaling_meteo.get(h, 0) > 0]
-    if meteo and not both:
-        raise Missing("forecast.solar and Open-Meteo share no hour to scale by")
-    scale = sum(scaling_solar[h] for h in both) / sum(scaling_meteo[h] for h in both) if both else 1.0
-    solar = scaling_solar if fs in fresh else {}
-    return {**{h: v * scale for h, v in meteo.items()}, **solar}
+    factors = loss_factors(conn, collector_conn, now, kwp) if meteo else {}
+    solar = fa.forecast_solar_hourly_wh(fs["body"]) if fs in fresh else {}
+    combined = {**{h: v * factors[h.hour] for h, v in meteo.items()}, **solar}
+    return {h: min(v, kwp * 1000) for h, v in combined.items()}
 
 
 def pv_steps(hourly: dict[datetime, float], start: datetime, n: int) -> list[float]:
@@ -247,15 +283,8 @@ def correction_factor(collector_conn, hourly: dict[datetime, float], now: dateti
     None below CORRECTION_MIN_KWH of actual production."""
     local = now.astimezone(tz)
     midnight = datetime(local.year, local.month, local.day, tzinfo=tz).astimezone(timezone.utc)
-    actual: dict[datetime, float] = {}
-    counts: dict[datetime, int] = {}
-    for key in ("pv_a", "pv_b"):
-        for end, w in records(collector_conn, LOG_SERIES[key], midnight):
-            hour = (end - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
-            actual[hour] = actual.get(hour, 0.0) + w / 12
-            if key == "pv_a":
-                counts[hour] = counts.get(hour, 0) + 1
-    hours = [h for h in actual if counts.get(h) == 12 and h in hourly]
+    actual = measured_pv(collector_conn, midnight)
+    hours = [h for h in actual if h in hourly]
     produced = sum(actual[h] for h in hours) / 1000
     forecast = sum(hourly[h] for h in hours) / 1000
     if produced < CORRECTION_MIN_KWH or forecast <= 0:
@@ -322,7 +351,7 @@ def forecast(conn, collector_conn, now: datetime, kwp: float, tz: ZoneInfo) -> d
     start = floor_step(soc_time)  # simulate from the latest record, over the gap until now
     skip = int((first - start) / STEP)
     n = skip + STEPS + WINDOW - 1
-    hourly = hourly_pv(conn, now, kwp)
+    hourly = hourly_pv(conn, collector_conn, now, kwp)
     pv = pv_steps(hourly, start, n)
     load, fit = expected_load(conn, collector_conn, start, n, now, tz)
     factor = correction_factor(collector_conn, hourly, now, tz)

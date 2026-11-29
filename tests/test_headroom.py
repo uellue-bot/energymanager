@@ -59,25 +59,81 @@ class PvTest(unittest.TestCase):
         with self.assertRaises(hr.Missing):
             hr.pv_steps(hourly, start, 48)
 
-    def test_open_meteo_fills_hours_scaled_to_forecast_solar(self):
-        """Design 2: Open-Meteo's lossless estimate is scaled by forecast.solar ÷ Open-Meteo."""
-        now = datetime(2026, 11, 27, 6, tzinfo=timezone.utc)
+    NOW = datetime(2026, 11, 29, 16, 2, tzinfo=timezone.utc)
+    DAY_AFTER = datetime(2026, 12, 1, 11, tzinfo=timezone.utc)
+
+    def stores(self, produced_w: float, days: int = 5, afternoon_w: float | None = None):
+        """An archive with one Open-Meteo issue covering the past `days` (100 W/m² from 08 to
+        15 UTC, so 1000 Wh per hour at 10 kWp) and a collector whose input A produced
+        `produced_w` in those hours, `afternoon_w` from 12 UTC if given; input B nothing."""
         conn = fa.connect(":memory:")
-        solar = {"result": {"watt_hours_period": {fa.iso(now + timedelta(hours=h)): 800 for h in range(1, 4)}},
-                 "message": {"info": {"time_utc": fa.iso(now)}}}
-        times = [(now + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(1, 7)]
-        meteo = {"hourly": {"time": times, "global_tilted_irradiance": [100.0] * 6, "temperature_2m": [0.0] * 6}}
-        for name, body in ((fa.FORECAST_SOLAR, solar), (fa.OPEN_METEO, meteo)):
-            conn.execute("INSERT INTO fetch (service, fetched_at, body) VALUES (?, ?, ?)",
-                         (name, fa.iso(now), json.dumps(body).encode()))
-        hourly = hr.hourly_pv(conn, now, kwp=10.0)  # Open-Meteo: 100 W/m² × 10 kWp = 1000 Wh
-        self.assertEqual(hourly[now], 800)  # forecast.solar's own hour (ends at now + 1 h)
-        self.assertAlmostEqual(hourly[now + timedelta(hours=4)], 800)  # Open-Meteo × 0.8
+        first = (self.NOW - timedelta(days=days)).replace(minute=0)
+        hours = [first + timedelta(hours=h) for h in range(days * 24)]
+        self.issue(conn, first - timedelta(minutes=30), {h: 100.0 if 8 <= h.hour < 15 else 0.0 for h in hours})
+
+        def watts(end):
+            hour = (end - timedelta(minutes=5)).hour
+            if not 8 <= hour < 15:
+                return 0.0
+            return afternoon_w if afternoon_w is not None and hour >= 12 else produced_w
+        col = collector({hr.LOG_SERIES["pv_a"]: five_minutes(first, self.NOW, watts),
+                         hr.LOG_SERIES["pv_b"]: five_minutes(first, self.NOW, lambda end: 0.0)})
+        return conn, col
+
+    def issue(self, conn, fetched_at, gti: dict[datetime, float]):
+        """An Open-Meteo issue; `gti` keyed by the hour's start (Open-Meteo labels the end)."""
+        times = [(h + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M") for h in gti]
+        body = {"hourly": {"time": times, "global_tilted_irradiance": list(gti.values()),
+                           "temperature_2m": [0.0] * len(gti)}}
+        conn.execute("INSERT INTO fetch (service, fetched_at, body) VALUES (?, ?, ?)",
+                     (fa.OPEN_METEO, fa.iso(fetched_at), json.dumps(body).encode()))
+
+    def forecast_solar(self, conn, wh: dict[datetime, float]):
+        body = {"result": {"watt_hours_period": {fa.iso(h + timedelta(hours=1)): v for h, v in wh.items()}},
+                "message": {"info": {"time_utc": fa.iso(self.NOW)}}}
+        conn.execute("INSERT INTO fetch (service, fetched_at, body) VALUES (?, ?, ?)",
+                     (fa.FORECAST_SOLAR, fa.iso(self.NOW), json.dumps(body).encode()))
+
+    def test_services_disagreeing_do_not_scale_the_day_after(self):
+        """E30: forecast.solar expects three times Open-Meteo's sun for tomorrow; the day after
+        is Open-Meteo's estimate times its measured factor (300 ÷ 1000 Wh), not times 3."""
+        conn, col = self.stores(produced_w=300.0)
+        tomorrow = datetime(2026, 11, 30, 11, tzinfo=timezone.utc)
+        self.issue(conn, self.NOW, {tomorrow: 100.0, self.DAY_AFTER: 500.0})
+        self.forecast_solar(conn, {tomorrow: 3000.0})
+        hourly = hr.hourly_pv(conn, col, self.NOW, kwp=10.0)
+        self.assertEqual(hourly[tomorrow], 3000.0)  # forecast.solar's own hour
+        self.assertAlmostEqual(hourly[self.DAY_AFTER], 5000.0 * 0.3)
+
+    def test_no_hour_above_the_peak_power(self):
+        """E30, and production above the lossless estimate (assumed): the factor is 1 and
+        1200 W/m² on 10 kWp is capped at 10 kWh in the hour."""
+        conn, col = self.stores(produced_w=1500.0)
+        self.issue(conn, self.NOW, {self.DAY_AFTER: 1200.0})
+        self.assertEqual(hr.loss_factors(conn, col, self.NOW, 10.0)[11], 1.0)
+        self.assertEqual(hr.hourly_pv(conn, col, self.NOW, kwp=10.0)[self.DAY_AFTER], 10000.0)
+
+    def test_afternoon_shade_lowers_the_afternoon_hours_only(self):
+        """Design 5: trees shade the array in the afternoon (principal, 2026-11-29): 800 W in
+        the morning, 200 W from 12 UTC, against 1000 Wh estimated in each hour. An hour of day
+        with too little estimated energy (07 UTC, none) takes the factor over all hours."""
+        conn, col = self.stores(produced_w=800.0, afternoon_w=200.0)
+        factors = hr.loss_factors(conn, col, self.NOW, 10.0)
+        self.assertAlmostEqual(factors[9], 0.8)
+        self.assertAlmostEqual(factors[13], 0.2)
+        self.assertAlmostEqual(factors[7], (4 * 800 + 3 * 200) / 7000)
+
+    def test_too_few_hours_to_compare_is_missing(self):
+        """Design 4: three days of 7 daylight hours are fewer than 24."""
+        conn, col = self.stores(produced_w=300.0, days=3)
+        self.issue(conn, self.NOW, {self.DAY_AFTER: 500.0})
+        with self.assertRaises(hr.Missing):
+            hr.hourly_pv(conn, col, self.NOW, kwp=10.0)
 
     def test_no_recent_forecast_is_missing(self):
         conn = fa.connect(":memory:")
         with self.assertRaises(hr.Missing):
-            hr.hourly_pv(conn, datetime(2026, 11, 27, 6, tzinfo=timezone.utc), 10.0)
+            hr.hourly_pv(conn, collector({}), datetime(2026, 11, 27, 6, tzinfo=timezone.utc), 10.0)
 
 
 class LoadTest(unittest.TestCase):
@@ -271,14 +327,23 @@ def world(now: datetime, pv_today_w: float = 0.0):
     for name, body in bodies.items():
         arch.execute("INSERT INTO fetch (service, fetched_at, body) VALUES (?, ?, ?)",
                      (name, fa.iso(now - timedelta(minutes=30)), json.dumps(body).encode()))
+    # Open-Meteo's loss factor: an issue for the past 14 days (as above) against production of
+    # 594 W in those hours, 0.75 of the estimate's 792 Wh at 7.92 kWp.
+    past = [day0 - timedelta(days=14) + timedelta(hours=h) for h in range(14 * 24)]
+    arch.execute("INSERT INTO fetch (service, fetched_at, body) VALUES (?, ?, ?)",
+                 (fa.OPEN_METEO, fa.iso(past[0] - timedelta(hours=1)), json.dumps(
+                     {"hourly": {"time": [t.strftime("%Y-%m-%dT%H:%M") for t in past], "temperature_2m": [5.0] * len(past),
+                                 "global_tilted_irradiance": [100.0 if 9 <= t.hour < 17 else 0.0 for t in past]}}).encode()))
     local_midnight = datetime.combine(now.astimezone(BERLIN).date(), datetime.min.time(), BERLIN)
+    history = lambda end: 594.0 if 8 <= (end - timedelta(minutes=5)).hour < 16 else 0.0
     daylight = lambda end: pv_today_w if 8 <= (end - timedelta(minutes=5)).hour < 16 else 0.0
+    pv_start = past[0] - timedelta(hours=1)
     coll = collector({
         hr.LOG_SERIES["load"]: five_minutes(now - timedelta(days=40), now - timedelta(hours=1), lambda end: 1000.0),
         hr.LOG_SERIES["soc"]: [(now - timedelta(hours=1), 0.5)],
-        hr.LOG_SERIES["pv_a"]: five_minutes(local_midnight.astimezone(timezone.utc), now - timedelta(hours=1), daylight),
-        hr.LOG_SERIES["pv_b"]: five_minutes(local_midnight.astimezone(timezone.utc), now - timedelta(hours=1),
-                                            lambda end: 0.0),
+        hr.LOG_SERIES["pv_a"]: (five_minutes(pv_start, local_midnight.astimezone(timezone.utc), history)
+                                + five_minutes(local_midnight.astimezone(timezone.utc), now - timedelta(hours=1), daylight)),
+        hr.LOG_SERIES["pv_b"]: five_minutes(pv_start, now - timedelta(hours=1), lambda end: 0.0),
     })
     for k in range(60):
         d = first + timedelta(days=k)

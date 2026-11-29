@@ -24,7 +24,7 @@ Provenance: computed on 2026-11-28 with `tools/compare_pv_forecasts.py` on the a
 - **ICON forecasts 10–20 % too much**, about what real losses (inverter, temperature, wiring) take; **ECMWF a third too much**.
 - **The excess grows towards winter**: forecast ÷ measured in November 1.29–1.32 for ICON-D2, about 1.5 for ECMWF. A fixed loss factor won't fit; low sun, shading, snow or fog the models miss are candidates.
 - **Hourly, one day ahead** (hours with production or forecast above 50 Wh): correlation 0.84–0.86; error 590–610 Wh per hour for the ICON models, 760 Wh for ECMWF.
-- **Production peaks 0.25–0.45 h earlier than forecast** in every month (production-weighted mean hour: measured 11.5–12.1 h UTC, ECMWF 12.0–12.4 h UTC). Afternoon shading or an orientation other than the configured one would do this; not checked.
+- **Production peaks 0.25–0.45 h earlier than forecast** in every month (production-weighted mean hour: measured 11.5–12.1 h UTC, ECMWF 12.0–12.4 h UTC). Afternoon shading or an orientation other than the configured one would do this. The principal confirms (2026-11-29): trees shade the array in the afternoon, all year, so production stops earlier than on open ground.
 
 ## Caveats
 
