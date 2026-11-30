@@ -34,7 +34,7 @@ Provenance: `tools/check_hp_proxy.py` and read-only queries on 2026-11-29 agains
 
 ## Switching schedule (excitation)
 
-Room heating off on weekdays, once or as two short pulses, between 06:30 and 14:00 while nobody is at home, so that the house re-settles by the time people are back (principal, 2026-11-29). 2026-11-30 to 2026-12-18, 19 windows of 60–240 minutes at varied times, generated with a fixed seed. The principal switches by hand with a calendar reminder; the analysis reads the switching times from the climate entity's states and the phase-power drop, never from the calendar. Hot water keeps running, which keeps the proxy above zero during a tank heating (seen between 12:00 and 16:00).
+Room heating off on weekdays, once or as two short pulses, between 06:30 and 14:00 while nobody is at home, so that the house re-settles by the time people are back (principal, 2026-11-29). 2026-11-30 to 2026-12-18, 19 windows of 60–240 minutes at varied times, generated with a fixed seed. The principal switches by hand with a calendar reminder; the analysis reads the switching times from the climate entity's states and the phase-power drop, never from the calendar. To check that detection, the principal's own switching times are also recorded by hand, in local time, in `heating-switching-manual.tsv` in the PC's data folder (since 2026-11-30; kept out of git, since the times show when the house is empty). Hot water keeps running, which keeps the proxy above zero during a tank heating (seen between 12:00 and 16:00).
 
 ## Caveats
 
