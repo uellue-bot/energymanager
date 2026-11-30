@@ -44,6 +44,11 @@ The inverter keeps its own logs as time series (`logger.minutes_*`, `day_*`, `mo
 
 `logger.year_log_ts` got no usable answer from 2026-11-25 to 27 (rctclient 0.0.6): of about 2,200 queries, 2,001 timed out, 205 failed the checksum and 3 came back as an unknown command, while the other series answered over the same connection. Unlike its `year_*` siblings, its name gives no quantity, and rctclient gives no description. The collector leaves it out.
 
+### Odd periods (to leave out of analyses or look at separately)
+
+- **2026-11-30, 07:00 to 10:15 UTC: the battery held at 7 % and the solar power went to the grid.** Flagged by the principal, cause unknown. The inverter's SOC target (`logger.minutes_soc_targ_log_ts`) fell from its usual 0.97 to the SOC (0.077) between 07:00 and 07:45 UTC and stayed there; from 08:24 to 10:01 UTC `power_mng.state` read 2 instead of 3, and 0.2 to 0.75 kW went to the grid. From 10:00 the target returned to 0.97 and the battery charged. Nothing of ours writes to the inverter. The only other times with state 2 (2026-11-24 12:38–14:05 UTC) were a full battery at its 0.97 target feeding in, so state 2 appears to mean "battery at target, holding", and the odd part is the target falling. Nobody changed a setting (principal). The inverter has a function that holds off charging in the morning when a large solar surplus is expected for the day, but that day's forecast and production were low (under 1 kW), so the principal takes it for a bug in the inverter's software.
+- **Next:** this list is kept by hand for now (principal, 2026-11-30). With more data, search the whole log for the same pattern (the SOC target falling to the SOC on a day without a large surplus) and add what turns up here.
+
 ## Daikin Onecta
 
 The cloud data (one device "Altherma", type `heating-wlan`) has a gateway, a climate control (space heating), a hot-water tank, and three units with model and software version.
