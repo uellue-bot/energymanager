@@ -32,6 +32,7 @@ Provenance: computed on 2026-11-28 with `tools/compare_pv_forecasts.py` on the a
 - "Error after scaling" divides each forecast by its own ratio, fitted on the same days it is tested on, so it is optimistic.
 - ICON-D2 reaches 48 h, so it has no two-day lead. Open-Meteo moves the ICON models to their native grid on 2026-11-30; analyses should split at that date.
 - forecast.solar is not included: the archive has kept it only since 2026-11-21.
+- The forecasts were fetched for a tilt of 35°, estimated by eye. The principal measured 32° ± 2° (2026-11-30; the building's design says 30°), and the archive requests 32° since 2026-11-30 06:08 UTC; analyses should split at that time. The orientation, 55° west of south, matches the house plan (56° ± 2°).
 
 ## Method
 
