@@ -1,0 +1,83 @@
+# Spec Delta
+
+## Purpose
+
+Compute an advice-only 48 h plan for the house's room heating from a starting state and the forecasts as issued, price it with the cost terms agreed in requirements S3, and grade plans on recorded days against the heating as it actually ran.
+
+## ADDED Requirements
+
+### Requirement: A plan covers 48 hours of room heating
+
+Given a start time, the recorded state up to then and the forecasts issued before it, the planner SHALL return a plan for the next 48 h: for each hour, whether room heating is on and the leaving-water shift, together with the predicted room temperatures (both floors), leaving water, heat pump electricity, grid import, feed-in and battery state of charge. Hot water follows the unit's schedule and is not planned. Nothing is written to any device.
+
+#### Scenario: Plan from a recorded morning (E3)
+- **WHEN** the planner is started at 2026-12-04 06:00 local with the data recorded up to then and the forecasts issued before then
+- **THEN** it returns 48 hourly steps with heating on or off, a shift, and the predicted quantities listed above, and it makes no request to the unit or the inverter
+
+#### Scenario: Missing forecast (assumed)
+- **WHEN** no PV or temperature forecast issued before the start time covers part of the 48 h
+- **THEN** the planner returns no plan and names the missing forecast, rather than planning on invented values
+
+### Requirement: The plan's cost is broken down by term
+
+Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost. Each term is reported on its own.
+
+#### Scenario: Terms add up (assumed)
+- **WHEN** a plan is returned
+- **THEN** it lists the four terms in euros, and their sum equals the plan's total cost
+
+### Requirement: Comfort cost below the edge from the votes
+
+The comfort cost SHALL be zero at or above the comfort edge and grow with the kelvin below it, as a share of the assumed rent prorated per hour: about 5–10 % up to 2 K below, 20–30 % at 2–4 K below, 50–70 % further below (requirements S3, `design/research/rent-reduction-heating.md`, option A). It is measured on the model's value for the dining room thermometer, which includes the floor's warmth. From 21:30 to 05:30 the edge is 2 K lower.
+
+#### Scenario: At the edge
+- **WHEN** the model's dining room value stays at or above 19.0 °C by day and 17.0 °C from 21:30 to 05:30 for the whole plan
+- **THEN** the comfort cost is 0 €
+
+#### Scenario: A day 2 K below
+- **WHEN** the model's dining room value stays at 17.0 °C for a whole day with the configuration's starting values
+- **THEN** the comfort cost for that day lies between 2.5 € and 4.9 € (5–10 % of 1500 € a month, prorated)
+
+### Requirement: Too-warm cost, not a cap
+
+Above 21 °C the plan SHALL incur a cost growing with the square of the excess, 5 € for a full day at 23 °C with the starting values; there is no hard upper limit on room temperature, so heat may be stored. The night offset does not lower this threshold.
+
+#### Scenario: Storing heat for a cold night (E4)
+- **WHEN** a sunny day is followed by a cold, cloudy night and storing heat at midday costs less than buying it at night
+- **THEN** the plan may raise the rooms above 21 °C at midday, and the too-warm cost appears in its breakdown
+
+### Requirement: Floor wear builds up over days
+
+The plan SHALL incur a floor wear cost from the leaving water above 32 °C, averaged with a time constant of about 3 days, the average carried over from the recorded leaving water before the start; the cost grows with the square of that average and reaches 20 € a day after a lasting spell at 37 °C with the starting values.
+
+#### Scenario: After a cold spell (assumed)
+- **WHEN** two plans start from the same state except that the recorded leaving water of the 3 days before was 37 °C in one and 32 °C in the other
+- **THEN** the floor wear cost of the same hourly settings is higher in the first
+
+### Requirement: Hard limits
+
+A plan SHALL keep the leaving water within 25–37 °C and SHALL NOT raise the leaving water reaching the floor by more than 10 °C within 2 h after room heating comes back on. A plan that cannot meet these is not returned.
+
+#### Scenario: Restart after an off window
+- **WHEN** a plan switches room heating off for some hours and back on
+- **THEN** the predicted leaving water to the floor rises by at most 10 °C over the 2 h after the restart
+
+### Requirement: Cost figures in one place
+
+All prices and cost figures (import and feed-in prices, rent, comfort shares and edge, night window and offset, too-warm threshold and anchor, wear threshold, time constant and anchor) SHALL be read from one configuration file, each with its rationale and source next to it, and each plan or replay report SHALL state the values it used.
+
+#### Scenario: Tuning a figure (assumed)
+- **WHEN** the floor wear anchor is changed from 20 € to 10 € in the configuration file
+- **THEN** the next replay uses 10 €, and its report says so
+
+### Requirement: Replay grades plans on recorded days
+
+A replay over a range of recorded days SHALL plan on the forecasts as issued, grade the plans on what actually happened (measured weather, PV and household load), and compare them with the heating as it ran. Its report SHALL give, per day and in total, the figures named in the scenarios below, the house model's error on the recorded days, and the effect of halving and doubling each cost figure.
+
+#### Scenario: First test cases (E3)
+- **WHEN** the replay runs over 2026-11-30 to 2026-12-18
+- **THEN** it reports, per day and in total, the plan's and the baseline's cost, comfort hours, starts and wear, the model's error against the recorded room temperatures, leaving water and heat pump electricity, and the sensitivity to each cost figure
+
+#### Scenario: Sunny after cloudy (E4)
+- **WHEN** the replay includes a sunny day after a cloudy one
+- **THEN** the report shows the plan's heat pump electricity moved towards the sunny hours and the change in grid import against the baseline for that day
