@@ -237,6 +237,104 @@ def calibrate(d, p, k, cfg, i0, n_hours, wear0, soc0):
     return out
 
 
+BLOCK_STARTS = range(0, 24, 3)  # a fixed daily schedule: one shift per 3 hours of local time
+
+
+def fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, shift5, on5, rise=None):
+    """Unit and house model over a whole period with a fixed shift per 5-minute step and the
+    given on/off state (with rise, the restart limit applies); returns the run and the
+    house's heat content at the end."""
+    sl = slice(i0, i0 + n_hours * unit.PER_HOUR)
+    local = [dt.datetime.fromtimestamp(x, TZ) for x in d["t"][sl]]
+    other = np.clip(d["total_load"] - d["space_heating"], 0, None)[sl]
+    measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other))
+    drive = {"outdoor": d["outdoor"][sl], "pv": d["pv"][sl], "household": d["household"][sl],
+             "wind": d["wind"][sl], "on": on5, "tank": d["tank"][sl],
+             "target": unit.target(d["outdoor"][sl], shift5, cfg["limits"])}
+    xs, q, e, tgt, _ = unit.simulate(p, k, d["states"][i0 - 1], drive, rise, cfg["limits"]["restart_window_h"],
+                                     (float(d["heating_on"][i0 - 1]), 0.0, 1e9))
+    r = Run(plan.State(d["states"][i0 - 1], wear0, soc0))
+    r.add(local[::unit.PER_HOUR], np.asarray(xs), np.asarray(q), np.asarray(tgt), np.asarray(e), list(on5), measured, p)
+    return r, plan.heat_content(p, np.asarray(xs[-1]))
+
+
+def compare_schedules(d, p, k, cfg, i0, n_hours, wear0, soc0, on5, optimizer):
+    """The unit's own settings, the curve without the daily shift schedule, the best fixed
+    daily schedule (one shift per 3 hours, the same every day, chosen by coordinate descent
+    over the whole period, so with hindsight) and the optimizer's run (optimizer: (Run, heat
+    at the end)). Totals are evened out for the heat left in the house against the settings'
+    run, at a COP of 3.5. Returns {name: (summary, evened total, schedule or None)}."""
+    sl = slice(i0, i0 + n_hours * unit.PER_HOUR)
+    local = [dt.datetime.fromtimestamp(x, TZ) for x in d["t"][sl]]
+    block = np.array([h.hour // 3 for h in local])
+    settings = np.array([unit.baseline_shift(h) for h in local])
+    price = cfg["energy"]["import_eur_per_kwh"] / 3.5
+    ref = fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, settings, on5)
+    evened = lambda run, heat: summary(price_days(run, wear0, cfg))["total"] - (heat - ref[1]) * price
+    rise = cfg["limits"]["restart_rise_max_k"]
+    hour = np.array([h.hour for h in local])
+
+    def cost(shifts, on):
+        return evened(*fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, shifts[block], on, rise))
+
+    def descend(best, on, sweeps):
+        best_cost = cost(best, on)
+        for _ in range(sweeps):
+            improved = False
+            for b in range(len(BLOCK_STARTS)):
+                for v in plan.SHIFTS:
+                    cand = best.copy()
+                    cand[b] = v
+                    c = cost(cand, on)
+                    if c < best_cost - 1e-6:
+                        best, best_cost, improved = cand, c, True
+            if not improved:
+                break
+        return best, best_cost
+
+    best, best_cost = descend(np.array([unit.baseline_shift(local[0].replace(hour=b, minute=0))
+                                        for b in BLOCK_STARTS]), on5, 3)
+    # a daily off window on top: start on the hour, 1 to 8 hours, the same every day
+    window, win_best, win_cost = None, best, best_cost
+    for s in range(24):
+        for n in range(1, 9):
+            on = on5 * ~np.isin(hour, [(s + j) % 24 for j in range(n)])
+            c = cost(best, on)
+            if c < win_cost - 1e-6:
+                window, win_cost = (s, n), c
+    on_win = on5 if window is None else on5 * ~np.isin(hour, [(window[0] + j) % 24 for j in range(window[1])])
+    if window is not None:
+        win_best, win_cost = descend(best, on_win, 2)
+    out = {}
+    for name, run, sched in (
+            ("your settings", ref, None),
+            ("curve only", fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, np.zeros(len(local)), on5), None),
+            ("best fixed schedule", fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, best[block], on5, rise), best),
+            ("best fixed schedule and off window",
+             fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, win_best[block], on_win, rise),
+             win_best if window is None else (win_best, window)),
+            ("optimizer", optimizer, None)):
+        out[name] = (summary(price_days(run[0], wear0, cfg)), evened(*run), sched)
+    return out
+
+
+def describe(sched):
+    """A fixed schedule as text: shifts per 3-hour block, and the daily off window if any."""
+    if sched is None:
+        return ""
+    shifts, window = sched if isinstance(sched, tuple) else (sched, None)
+    text = " ".join(f"{h:02d}h {v:+.0f}" for h, v in zip(BLOCK_STARTS, shifts))
+    return text if window is None else f"{text}; off {window[0]:02d}:00 for {window[1]} h"
+
+
+def schedules_table(cmp):
+    rows = [[name, f"{tot:.2f}", f"{s['energy']:.2f}", f"{s['comfort']:.2f}", f"{s['hp_kwh']:.1f}", f"{s['import_kwh']:.1f}",
+             f"{s['below_edge_h']:.0f}", f"{s['above_warm_h']:.0f}", f"{s['restarts']:.0f}",
+             describe(sched)] for name, (s, tot, sched) in cmp.items()]
+    return fmt_table(rows, ["", "total € (evened)", "energy €", "comfort €", "heat pump kWh", "import kWh",
+                            "h below edge", "h above 21 °C", "restarts", "schedule (local start: shift K)"])
+
+
 def summary(days):
     keys = ("total", "energy", "comfort", "too_warm", "floor_wear", "below_edge_h", "above_warm_h", "restarts",
             "hp_kwh", "import_kwh", "feed_in_kwh")
@@ -313,6 +411,15 @@ def main(fit_path, unit_path, forecast_path, out, *flags):
                         f"{v['hp_model']:.1f}", f"{v['hp_measured']:.1f}", f"{v['lw_rmse']:.2f}"] for dd, v in err.items()],
                       ["day", "dining bias K", "dining RMSE K", "corridor RMSE K", "heat pump kWh model",
                        "measured", "leaving water RMSE K"])]
+    if "--schedules" in flags:
+        n_h = len(runs["baseline"].hours)
+        cmp = compare_schedules(d, p, k, cfg, i0, n_h, wear0, float(forecasts[min(forecasts)][0, 2]),
+                                d["heating_on"][i0:i0 + n_h * unit.PER_HOUR],
+                                (runs["plan"], plan.heat_content(p, runs["plan"].state.x)))
+        rep += ["", "## Your settings, the curve alone, the best fixed daily schedule and the optimizer", "",
+                "All with the recorded on/off state except the optimizer, which plans its own. The best fixed"
+                " schedule is chosen with hindsight over the whole period; the optimizer plans on the forecasts"
+                " as issued.", "", schedules_table(cmp)]
     if "--calibrate" in flags:
         cal = calibrate(d, p, k, cfg, i0, len(runs["baseline"].hours), wear0, float(forecasts[min(forecasts)][0, 2]))
         rep += ["", "## Calibration: the comfort figures at which the unit's own settings are cheapest", "",
