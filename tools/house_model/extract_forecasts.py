@@ -8,9 +8,10 @@ Arguments: the first and the last planning start (UTC) and the hours between sta
 A plan for a start on the full hour is made at a quarter past, after that hour's headroom
 forecast (which covers 48 h from its own quarter hour). For each start and each of the next
 48 hours: the outdoor temperature of the latest Open-Meteo forecast fetched before then,
-and the PV energy of the latest headroom forecast made before then (forecast.solar or Open-Meteo, with the measured loss
-factor; summed per hour). Also the battery's state of charge last read before the start.
-Databases are opened read-only; nothing leaves the PC.
+and the PV energy of the latest headroom forecast made before then (forecast.solar or
+Open-Meteo, with the measured loss factor; summed per hour, empty unless all four quarter
+hours are there). Also the battery's state of charge last read in the hour before the plan
+is made, empty if none. Databases are opened read-only; nothing leaves the PC.
 """
 import json
 import sqlite3
@@ -43,11 +44,15 @@ while start <= last:
     made = fc.execute("SELECT max(made_at) FROM headroom_forecast WHERE made_at < ?", (key,)).fetchone()[0]
     pv = {}
     if made:
+        quarters = {}
         for step, kwh in fc.execute("SELECT step_start, pv_kwh FROM headroom_forecast WHERE made_at = ?", (made,)):
             hour = utc(step).replace(minute=0, second=0)
             pv[hour] = pv.get(hour, 0.0) + kwh
-    soc = col.execute("SELECT value FROM state WHERE object = 'battery.soc' AND read_at < ?"
-                      " ORDER BY read_at DESC LIMIT 1", (key,)).fetchone()
+            quarters[hour] = quarters.get(hour, 0) + 1
+        pv = {h: v for h, v in pv.items() if quarters[h] == 4}  # a partly covered hour counts as missing
+    soc = col.execute("SELECT value FROM state WHERE object = 'battery.soc' AND read_at < ? AND read_at >= ?"
+                      " ORDER BY read_at DESC LIMIT 1",
+                      (key, (start - timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ"))).fetchone()
     for k in range(HOURS):
         hour = start + timedelta(hours=k)
         t, p = temps.get(hour), pv.get(hour)

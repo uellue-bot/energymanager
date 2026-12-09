@@ -28,7 +28,7 @@ None. The battery simulation of `solar-headroom` is reused as it is.
 
 - The unit model can be fitted well enough from the leaving water, the phase-power proxy and the house model's floor temperature; nothing like it exists yet. Its check is part of this change (predicted against measured heat pump electricity, E3).
 - The heat per kWh of electricity: the November calibration is about 35 % low; from 2026-11-23 on the unit's panel gives ETA ≈ 0.50 (requirements S2; re-test from 2026-12-19). The plan uses the re-test's value once it exists.
-- The comfort edge of 19.0 °C rests on 35 votes from 2026-11-28 to 12-08, and the night offset is to be revisited after nights with stored heat (requirements 2.11, S3).
+- The comfort edge rests on 35 votes from 2026-11-28 to 12-08 (19.0 °C on the thermometer) and on the hand-tuned settings (18.8 °C on the model's value, about 19.2 °C on the thermometer; principal 2026-12-09), and the night offset is to be revisited after nights with stored heat (requirements 2.11, S3).
 - The household load without the heat pump follows the headroom's daily curve, fitted to the load minus the heat pump proxy (assumed; the headroom fits the total load).
 
 ## Behaviour towards the user

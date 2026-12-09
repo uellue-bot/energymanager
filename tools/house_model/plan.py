@@ -157,6 +157,8 @@ class Planner:
     def make(self, fc, state, baseline_shift):
         """The cheapest plan of the family; baseline_shift: the unit's own hourly shifts."""
         fc.check()
+        if not np.isfinite(state.soc):
+            raise Missing(f"battery state of charge at {fc.start:%Y-%m-%d %H:%M} UTC")
         best_cost, best = math.inf, None
         for shift0 in (np.asarray(baseline_shift, float), np.zeros(HOURS)):
             on, shift = np.ones(HOURS), shift0.copy()
