@@ -1,0 +1,62 @@
+"""The two-zone house model's physics, shared by the fit (fit_two_zone.py) and the plan
+(unit.py, plan.py). Method: design/research/house-model-first-look.md.
+
+Units: hours, kW, K; capacities in kWh/K, conductances in kW/K. State x = (top layer and
+room of the ground floor, top layer and room of the upper floor).
+"""
+import jax.numpy as jnp
+import numpy as np
+
+# Heated floor area per floor (heating design), and the design calculation's conduction
+# (W/K): walls and windows by storey height, roof upstairs, basement ceiling downstairs.
+SHARE_L = 50.4 / 102.9
+UA_SHARE_L = 100 / 190
+UA_SHARE_BASEMENT = 17 / 190
+FIXED = {
+    "C_s": 0.45,    # kWh/K per floor: 1.5 cm terrazzo or adhesive over half of 103 m²
+    "G_s": 0.29,    # kW/K per floor, top layer to room through the covering (about 6 W/(m² K))
+    "PEOPLE": 0.15,  # kW, people, on average
+    "ETA": 0.403,   # fraction of the Carnot COP: space-heating COP 3.3 in November 2026 (unit's panel)
+}
+
+
+def cop(eta, leaving_water, outdoor):
+    """ETA x Carnot COP, condenser 5 K above the leaving water, evaporator 5 K below outdoors."""
+    t_hot = leaving_water + 5.0 + 273.15
+    return eta * t_hot / jnp.maximum(t_hot - (outdoor - 5.0 + 273.15), 10.0)
+
+
+def derivative(p, x, outdoor, heat, pv, household, wind):
+    """dx/dt for parameters p (fitted and FIXED), state x and the inputs at one time; heat is
+    the heat the heat pump puts into the floors (kW), split by floor area."""
+    ts_l, tr_l, ts_u, tr_u = x
+    ua_l, ua_u = p["UA"] * UA_SHARE_L, p["UA"] * (1 - UA_SHARE_L)
+    ua_b = p["UA"] * UA_SHARE_BASEMENT
+    m = p["m0"] + p["m1"] * wind
+    q_l, q_u = FIXED["G_s"] * (ts_l - tr_l), FIXED["G_s"] * (ts_u - tr_u)
+    q_lu = p["G_lu"] * (tr_l - tr_u)
+    # basement ceiling and incoming air together: the air takes up the ceiling's loss
+    # as far as its flow allows, so the two lose max(ua_b, m) together, not their sum
+    loss_l = (ua_l - ua_b) * (tr_l - outdoor) + jnp.maximum(ua_b, m) * (tr_l - outdoor)
+    d_room_l = (q_l - loss_l - q_lu + household + FIXED["PEOPLE"] + 0.5 * p["g"] * pv) / p["C_l"]
+    d_room_u = (q_u - ua_u * (tr_u - outdoor) - m * (tr_u - tr_l) + q_lu + 0.5 * p["g"] * pv) / p["C_u"]
+    return jnp.stack([(heat * SHARE_L - q_l) / FIXED["C_s"], d_room_l,
+                      (heat * (1 - SHARE_L) - q_u) / FIXED["C_s"], d_room_u])
+
+
+def observe(p, x):
+    """What the thermometers read: dining room (sees the floor's radiation), upper corridor."""
+    return jnp.stack([p["w"] * x[..., 0] + (1 - p["w"]) * x[..., 1], x[..., 3]], axis=-1)
+
+
+def floor_temperature(x):
+    """The top layers' mean, weighted by floor area: what the floor water meets."""
+    return SHARE_L * x[..., 0] + (1 - SHARE_L) * x[..., 2]
+
+
+def load_fit(path):
+    """Parameters (fitted and fixed) and the states of a fit saved by fit_two_zone.py."""
+    d = np.load(path, allow_pickle=True)
+    p = {str(k): float(v) for k, v in zip(d["param_names"], d["param_values"])}
+    p.update({str(k): float(v) for k, v in zip(d["fixed_names"], d["fixed_values"])})
+    return p, d
