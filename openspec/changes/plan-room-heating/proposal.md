@@ -38,7 +38,7 @@ None changes. The planner and the replay run by hand on the development machine 
 ## Examples
 
 - E3 (must): the planner is run on recorded test cases; predicted against measured room temperature, floor supply temperature and heat pump energy, and the plan graded on what happened. Covered.
-- E4 (should): a sunny day after a cloudy one; the plan moves heat into the sunny midday and shows the change in grid import. Covered, except the vehicles' charging (not planned) and E4's limit of 35 °C floor supply, which predates the unit's maximum being raised to 37 °C (requirements 2.11). E4 needs updating to 37 °C, or the planner keeps 35 °C; for the principal to decide.
+- E4 (should): a sunny day after a cloudy one; the plan moves heat into the sunny midday and shows the change in grid import. Covered, except the vehicles' charging (not planned). E4's floor supply limit is 37 °C (raised from 35 °C on 2026-12-09).
 - E16 (must), E17 (should): shadow running and comparing candidates; not this change.
 
 ## Impact

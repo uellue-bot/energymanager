@@ -39,7 +39,3 @@ What is missing: the house model is driven by measured electricity, but a plan s
 ## Migration Plan
 
 None: new tools run by hand; nothing deployed.
-
-## Open Questions
-
-- E4 says the floor supply stays at or below 35 °C; the unit's maximum is 37 °C since the principal raised it (requirements 2.11). The spec uses 37 °C; E4's figure to be updated by the principal, or the limit lowered (changes one configuration value).
