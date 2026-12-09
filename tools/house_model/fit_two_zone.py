@@ -167,19 +167,19 @@ def main(grid_path, weather_path, out, fit_end):
                                   stepsize_controller=diffrax.ConstantStepSize(), max_steps=t.size + 10,
                                   adjoint=diffrax.ForwardMode())
         x = sol.ys
-        return jnp.stack([p["w"] * x[:, 0] + (1 - p["w"]) * x[:, 1], x[:, 3]], axis=1)
+        return jnp.stack([p["w"] * x[:, 0] + (1 - p["w"]) * x[:, 1], x[:, 3]], axis=1), x
 
     mask = jnp.asarray(train[:, None] & ~np.isnan(Y))
     yy = jnp.asarray(np.nan_to_num(Y))
 
     def residuals(theta, _):
-        data = jnp.where(mask, simulate(theta) - yy, 0.0).ravel() / SIGMA_Y
+        data = jnp.where(mask, simulate(theta)[0] - yy, 0.0).ravel() / SIGMA_Y
         return jnp.concatenate([data, (theta[:len(names)] - centre) / sigma, theta[len(names):] / W_PRIOR])
 
     theta0 = jnp.concatenate([centre, jnp.zeros(1)])
     sol = optx.least_squares(residuals, optx.LevenbergMarquardt(rtol=1e-8, atol=1e-8), theta0,
                              max_steps=3000, throw=False)
-    pred = np.asarray(simulate(sol.value))
+    pred, states = (np.asarray(a) for a in simulate(sol.value))
     p = {k: float(v) for k, v in unpack(sol.value).items()}
 
     print(f"fit up to {fit_end}: {'converged' if sol.result == optx.RESULTS.successful else 'NOT CONVERGED'};"
@@ -189,7 +189,10 @@ def main(grid_path, weather_path, out, fit_end):
         rmse = lambda m: float(np.sqrt(np.mean((pred[m, j] - Y[m, j]) ** 2))) if m.any() else float("nan")
         print(f"  {name}: RMSE fitted {rmse(ok & train):.3f} K, free run after {rmse(ok & ~train):.3f} K")
     print("  " + ", ".join(f"{k}={v:.3g}" for k, v in p.items()))
-    np.savez(out + ".npz", t=ts, Y=Y, pred=pred, train=train, **inputs)
+    # for report.py: the states (top layer and room, ground floor then upper floor) and the parameters
+    np.savez(out + ".npz", t=ts, Y=Y, pred=pred, states=states, train=train, fit_end=fit_end,
+             param_names=np.array(list(p)), param_values=np.array(list(p.values())),
+             fixed_names=np.array(list(FIXED)), fixed_values=np.array(list(FIXED.values())), **inputs)
 
     when = [dt.datetime.fromtimestamp(x, TZ) for x in ts]
     fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True, constrained_layout=True, height_ratios=[2, 2, 1])
