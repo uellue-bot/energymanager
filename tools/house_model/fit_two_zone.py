@@ -45,6 +45,8 @@ import matplotlib
 import numpy as np
 import optimistix as optx
 
+from house import FIXED, SHARE_L, UA_SHARE_BASEMENT, UA_SHARE_L, cop, derivative, observe  # noqa: F401 (report.py reads them here)
+
 matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
@@ -54,17 +56,6 @@ TZ = ZoneInfo("Europe/Berlin")
 STEP_H = 5 / 60
 SIGMA_Y = 0.5  # K per 5-minute residual: successive residuals hang together for hours
 
-# Heated floor area per floor (heating design), and the design calculation's conduction
-# (W/K): walls and windows by storey height, roof upstairs, basement ceiling downstairs.
-SHARE_L = 50.4 / 102.9
-UA_SHARE_L = 100 / 190
-UA_SHARE_BASEMENT = 17 / 190
-FIXED = {
-    "C_s": 0.45,    # kWh/K per floor: 1.5 cm terrazzo or adhesive over half of 103 m²
-    "G_s": 0.29,    # kW/K per floor, top layer to room through the covering (about 6 W/(m² K))
-    "PEOPLE": 0.15,  # kW, people, on average
-    "ETA": 0.403,   # fraction of the Carnot COP: space-heating COP 3.3 in November 2026 (unit's panel)
-}
 PRIOR = {  # centre, sigma of the log
     "C_l": (12.0, 0.5), "C_u": (12.0, 0.5),   # room with ceilings and walls, per floor
     "UA": (0.19, 0.3),                        # conduction outdoors (design calculation)
@@ -79,6 +70,15 @@ START_STATE = (19.0, 18.5)  # room temperatures at the grid's start: a guess, se
 # corridor 2026-11-28 16:00), and the dining thermometer's reset on 2026-12-05.
 PLACED = {"dining": dt.datetime(2026, 11, 29, 15, tzinfo=TZ), "corridor": dt.datetime(2026, 11, 28, 17, tzinfo=TZ)}
 NOT_THE_ROOM = {"dining": [(dt.datetime(2026, 12, 5, 3, 0, tzinfo=TZ), dt.datetime(2026, 12, 5, 6, 15, tzinfo=TZ))]}
+
+
+def held_on(states):
+    """1.0 while room heating is switched on, 0.0 while off; a missing state holds the last."""
+    out, last = [], 1.0
+    for s in states:
+        last = {"heat": 1.0, "off": 0.0}.get(s, last)
+        out.append(last)
+    return np.array(out)
 
 
 def load(grid_path, weather_path):
@@ -116,6 +116,10 @@ def load(grid_path, weather_path):
         "household": np.clip(load - proxy, 0, None) / 1000,
         "wind": hourly("wind_speed_10m_ms"),
         "leaving_water": bridged(col["leaving_water"]),
+        # for unit.py: tank heating, and room heating switched on (last known state held)
+        "tank": tank.astype(float),
+        "heating_on": held_on([r["heating"] for r in rows]),
+        "total_load": np.clip(load, 0, None) / 1000,  # for replay.py's battery: all the house draws
     }
     for name in ("dining", "corridor"):
         col[name][ts < PLACED[name].timestamp()] = np.nan
@@ -142,24 +146,10 @@ def main(grid_path, weather_path, out, fit_end):
 
     def simulate(theta):
         p = unpack(theta)
-        ua_l, ua_u = p["UA"] * UA_SHARE_L, p["UA"] * (1 - UA_SHARE_L)
-        ua_b = p["UA"] * UA_SHARE_BASEMENT
 
         def rhs(_, x, args):
             to, power, pv, household, wind, lw = interp.evaluate(_)
-            ts_l, tr_l, ts_u, tr_u = x
-            t_hot = lw + 5.0 + 273.15
-            heat = FIXED["ETA"] * t_hot / jnp.maximum(t_hot - (to - 5.0 + 273.15), 10.0) * power
-            m = p["m0"] + p["m1"] * wind
-            q_l, q_u = FIXED["G_s"] * (ts_l - tr_l), FIXED["G_s"] * (ts_u - tr_u)
-            q_lu = p["G_lu"] * (tr_l - tr_u)
-            # basement ceiling and incoming air together: the air takes up the ceiling's loss
-            # as far as its flow allows, so the two lose max(ua_b, m) together, not their sum
-            loss_l = (ua_l - ua_b) * (tr_l - to) + jnp.maximum(ua_b, m) * (tr_l - to)
-            d_room_l = (q_l - loss_l - q_lu + household + FIXED["PEOPLE"] + 0.5 * p["g"] * pv) / p["C_l"]
-            d_room_u = (q_u - ua_u * (tr_u - to) - m * (tr_u - tr_l) + q_lu + 0.5 * p["g"] * pv) / p["C_u"]
-            return jnp.stack([(heat * SHARE_L - q_l) / FIXED["C_s"], d_room_l,
-                              (heat * (1 - SHARE_L) - q_u) / FIXED["C_s"], d_room_u])
+            return derivative(p, x, to, cop(FIXED["ETA"], lw, to) * power, pv, household, wind)
 
         x0 = jnp.array([START_STATE[0] + 1, START_STATE[0], START_STATE[1] + 1, START_STATE[1]])
         sol = diffrax.diffeqsolve(diffrax.ODETerm(rhs), diffrax.Tsit5(), t0=0.0, t1=float(t[-1]), dt0=STEP_H,
@@ -167,7 +157,7 @@ def main(grid_path, weather_path, out, fit_end):
                                   stepsize_controller=diffrax.ConstantStepSize(), max_steps=t.size + 10,
                                   adjoint=diffrax.ForwardMode())
         x = sol.ys
-        return jnp.stack([p["w"] * x[:, 0] + (1 - p["w"]) * x[:, 1], x[:, 3]], axis=1), x
+        return observe(p, x), x
 
     mask = jnp.asarray(train[:, None] & ~np.isnan(Y))
     yy = jnp.asarray(np.nan_to_num(Y))

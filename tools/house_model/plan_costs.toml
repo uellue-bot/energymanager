@@ -1,0 +1,51 @@
+# Cost figures for the room-heating plan (requirements S3, "First version", 2026-12-09).
+# All are starting values, to be tuned with use; the rationale says how each ties to reality.
+# Read by costs.py; every plan and replay report states the values it used.
+
+[energy]
+# The pilot's fixed-rate contract and feed-in compensation (requirements, tariff item).
+import_eur_per_kwh = 0.30
+feed_in_eur_per_kwh = 0.08
+
+[comfort]
+# Rent reduction (Mietminderung) when rooms stay too cold, as a share of an assumed rent,
+# prorated per hour (design/research/rent-reduction-heating.md, option A).
+rent_eur_per_month = 1500.0
+# On the house model's value for the dining room thermometer (which includes the floor's
+# warmth). Calibrated so that the hand-tuned curve and schedule are cheapest within their
+# own freedom (replay.py --calibrate, 2026-11-30 to 12-09: 18.8 °C). The model reads about
+# 0.4 K below the thermometer, so this is about 19.2 °C there, close to where the
+# principal's "slightly cool" votes begin (19.0 °C, 35 votes, 2026-11-28 to 12-08).
+edge_c = 18.8
+# At night the edge is lower; this widens the band, the too-warm threshold stays.
+night_start = "21:30"
+night_end = "05:30"
+night_offset_k = 2.0
+# Kelvin below the edge -> share of the rent: courts gave 5-10 % for rooms up to about 2 K
+# short, 20-30 % for 2-4 K, 50-70 % for heating that is out (option A). Linear in between,
+# held at the last share beyond.
+share_points = [[0.0, 0.0], [1.0, 0.05], [2.0, 0.10], [3.0, 0.25], [4.0, 0.30], [6.0, 0.50], [8.0, 0.70]]
+
+[too_warm]
+# Above the top of the comfort band a cost, not a cap, so the plan may store heat.
+# 23 °C is uncomfortably warm in the usual clothes, though a pullover can come off.
+threshold_c = 21.0
+anchor_c = 23.0
+anchor_eur_per_day = 5.0
+
+[floor_wear]
+# Parquet dries and shrinks over days when the leaving water is high, which happens only on
+# cold, dry days (gaps in January, no delamination so far). Normal wear: about 15 000 € over
+# 20 years. Cost on the leaving water above the threshold, averaged over days, squared.
+threshold_c = 32.0
+time_constant_h = 72.0
+anchor_c = 37.0
+anchor_eur_per_day = 20.0   # after a lasting spell at the anchor; "see how uncomfortable that will get"
+
+[limits]
+# The unit's own limits ([9-01], [9-00]) and the screed's: at most 10 °C rise in 2 h after the
+# heating comes back on (requirements 2.11; the test windows came close, with consent).
+leaving_water_min_c = 25.0
+leaving_water_max_c = 37.0
+restart_rise_max_k = 10.0
+restart_window_h = 2.0

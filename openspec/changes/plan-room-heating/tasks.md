@@ -2,7 +2,7 @@
 
 ## 1. Configuration
 
-- [ ] 1.1 Write `tools/house_model/plan_costs.toml` with every figure of requirements S3 (prices, rent, comfort shares, edge 19.0 °C, night 21:30–05:30 −2 K, too-warm 21 °C / 5 € at 23 °C, wear 32 °C / 3 days / 20 € at 37 °C, limits 25–37 °C and 10 °C in 2 h), each with its rationale and source; verify with a unit test that loads it and checks the cost functions at their anchors (a day 2 K below → 2.5–4.9 €; a day at 23 °C → 5 €; a lasting spell at 37 °C → 20 € a day) (spec: comfort, too-warm, wear, one place).
+- [x] 1.1 Write `tools/house_model/plan_costs.toml` with every figure of requirements S3 (prices, rent, comfort shares, edge 19.0 °C, night 21:30–05:30 −2 K, too-warm 21 °C / 5 € at 23 °C, wear 32 °C / 3 days / 20 € at 37 °C, limits 25–37 °C and 10 °C in 2 h), each with its rationale and source; verify with a unit test that loads it and checks the cost functions at their anchors (a day 2 K below → 2.5–4.9 €; a day at 23 °C → 5 €; a lasting spell at 37 °C → 20 € a day) (spec: comfort, too-warm, wear, one place).
 
 ## 2. Unit model
 

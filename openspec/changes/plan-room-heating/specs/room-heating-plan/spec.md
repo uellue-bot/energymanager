@@ -20,11 +20,11 @@ Given a start time, the recorded state up to then and the forecasts issued befor
 
 ### Requirement: The plan's cost is broken down by term
 
-Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost. Each term is reported on its own.
+Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost; and the stored heat cost, the heat the house loses between the plan's start and end priced at the import price over the heat pump's COP, so that switching off in the plan's last hours does not look free. Each term is reported on its own.
 
 #### Scenario: Terms add up (assumed)
 - **WHEN** a plan is returned
-- **THEN** it lists the four terms in euros, and their sum equals the plan's total cost
+- **THEN** it lists the five terms in euros, and their sum equals the plan's total cost
 
 ### Requirement: Comfort cost below the edge from the votes
 
@@ -36,7 +36,7 @@ The comfort cost SHALL be zero at or above the comfort edge and grow with the ke
 
 #### Scenario: A day 2 K below
 - **WHEN** the model's dining room value stays at 17.0 °C for a whole day with the configuration's starting values
-- **THEN** the comfort cost for that day lies between 2.5 € and 4.9 € (5–10 % of 1500 € a month, prorated)
+- **THEN** the comfort cost for that day is about 4.9 € (10 % of 1500 € a month, prorated; the starting value at the top of the courts' 5–10 % for up to 2 K)
 
 ### Requirement: Too-warm cost, not a cap
 
