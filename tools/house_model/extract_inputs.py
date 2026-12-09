@@ -11,7 +11,8 @@ when the house was empty: keep it outside the repository.
 Columns: room temperatures (dining room, upper corridor), the heat pump's outdoor,
 leaving-water and tank temperatures, the heating and water-heater states, 3 x the
 smallest household phase power as the heat pump's power (`proxy_w`, research note
-house-model-data.md), total household load and PV power, as 5-minute means of a 30 s
+house-model-data.md), total household load and PV power, and the household power of
+each phase, as 5-minute means of a 30 s
 grid over [t, t + 5 min), while temperatures and states are the value at t; the powers so
 lead by 2.5 minutes, which the model's time constants make negligible. Home Assistant
 writes a row only when a value changes, so temperatures and states are held until the
@@ -89,6 +90,9 @@ cols = {
                     combine=lambda v: 3 * min(v)),
     "load_w": mean(["sensor.rct_power_storage_consumer_power"]),
     "pv_w": mean(["sensor.rct_power_storage_all_generators_power"]),
+    # each phase on its own: a fingerprint of what runs (the vehicles charge single-phase at
+    # about 450 and 800 W, on a phase that depends on the socket), to separate it later
+    **{f"phase{i}_w": mean([f"sensor.rct_power_storage_consumer_power_p{i}"]) for i in (1, 2, 3)},
 }
 out = sys.stdout
 out.write("utc," + ",".join(cols) + "\n")

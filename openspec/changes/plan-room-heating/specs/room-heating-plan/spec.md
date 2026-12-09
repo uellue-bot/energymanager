@@ -26,16 +26,16 @@ Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: 
 - **WHEN** a plan is returned
 - **THEN** it lists the five terms in euros, and their sum equals the plan's total cost
 
-### Requirement: Comfort cost below the edge from the votes
+### Requirement: Comfort cost below the comfort edge
 
 The comfort cost SHALL be zero at or above the comfort edge and grow with the kelvin below it, as a share of the assumed rent prorated per hour: about 5–10 % up to 2 K below, 20–30 % at 2–4 K below, 50–70 % further below (requirements S3, `design/research/rent-reduction-heating.md`, option A). It is measured on the model's value for the dining room thermometer, which includes the floor's warmth. From 21:30 to 05:30 the edge is 2 K lower.
 
 #### Scenario: At the edge
-- **WHEN** the model's dining room value stays at or above 19.0 °C by day and 17.0 °C from 21:30 to 05:30 for the whole plan
+- **WHEN** the model's dining room value stays at or above the configured edge by day (18.8 °C, calibrated on the hand-tuned settings) and 2 K below it from 21:30 to 05:30 for the whole plan
 - **THEN** the comfort cost is 0 €
 
 #### Scenario: A day 2 K below
-- **WHEN** the model's dining room value stays at 17.0 °C for a whole day with the configuration's starting values
+- **WHEN** the model's dining room value stays 2 K below the edge for a whole day with the configuration's starting values
 - **THEN** the comfort cost for that day is about 4.9 € (10 % of 1500 € a month, prorated; the starting value at the top of the courts' 5–10 % for up to 2 K)
 
 ### Requirement: Too-warm cost, not a cap

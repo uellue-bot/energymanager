@@ -48,13 +48,24 @@ def read_forecasts(path):
     return {s: np.array(v) for s, v in by_start.items()}
 
 
-def hour_profile(values, local_hours, end, start_hour):
-    """Mean by local hour of day over the HISTORY_DAYS before index end, for 48 hours from
-    start_hour."""
+def hour_profile(values, local_hours, end, plan_hours):
+    """Mean by local hour of day over the HISTORY_DAYS before index end, for the local hours
+    of the plan (so a change to or from summer time keeps the clock)."""
     lo = max(0, end - HISTORY_DAYS * 24 * unit.PER_HOUR)
     v, h = values[lo:end], local_hours[lo:end]
     means = np.array([v[h == k].mean() if (h == k).any() else np.nan for k in range(24)])
-    return means[(start_hour + np.arange(plan.HOURS)) % 24]
+    return means[[x.hour for x in plan_hours]]
+
+
+def wear_history(d, end, cfg):
+    """The floor wear average from the recorded leaving water before index end, measured as
+    the plans measure it: per hour, the mean leaving water while heating the floor."""
+    running = (d["space_heating"][:end] > 0.3) & (d["tank"][:end] == 0)
+    n = end - end % unit.PER_HOUR
+    lw = np.where(running, d["leaving_water"][:end], np.nan)[:n].reshape(-1, unit.PER_HOUR)
+    hourly_lw = [np.nanmean(r) if np.isfinite(r).any() else None for r in lw]
+    _, e = costs.floor_wear(hourly_lw, 0.0, cfg)
+    return e
 
 
 class Run:
@@ -111,16 +122,18 @@ def replay(d, p, k, forecasts, cfg, log=print):
     local_hour = np.array([h.hour for h in local])
     other = np.clip(d["total_load"] - d["space_heating"], 0, None)
     starts = sorted(forecasts)
+    gaps = {b - a for a, b in zip(starts, starts[1:])}
+    if gaps - {dt.timedelta(hours=EVERY_H)}:
+        raise ValueError(f"planning starts must be {EVERY_H} h apart without gaps; found steps {sorted(gaps)}")
     i0 = int(np.searchsorted(t, starts[0].timestamp()))
-    # floor wear before the first start: the recorded leaving water while heating the floor
-    running = (d["space_heating"] > 0.3) & (d["tank"] == 0)
-    excess = np.where(running, np.maximum(0.0, d["leaving_water"] - cfg["floor_wear"]["threshold_c"]), 0.0)
-    wear0 = costs.wear_average(list(unit.hourly(excess[:i0 - i0 % unit.PER_HOUR])), cfg)
+    wear0 = wear_history(d, i0, cfg)
     soc0 = float(forecasts[starts[0]][0, 2])
+    if not np.isfinite(soc0):
+        raise plan.Missing(f"state of charge before {starts[0]:%Y-%m-%d %H:%M} UTC")
     x0 = d["states"][i0 - 1]
     carry0 = (float(d["heating_on"][i0 - 1]), 0.0, 1e9)
     runs = {"plan": Run(plan.State(x0, wear0, soc0, carry0)), "baseline": Run(plan.State(x0, wear0, soc0, carry0))}
-    plans = []
+    plans, refused, last = [], [], None
     for start in starts:
         i = int(np.searchsorted(t, start.timestamp()))
         n = EVERY_H * unit.PER_HOUR
@@ -128,12 +141,24 @@ def replay(d, p, k, forecasts, cfg, log=print):
             log(f"  {start:%Y-%m-%d %H:%M} UTC: the record does not cover the next {EVERY_H} h; replay ends")
             break
         f = forecasts[start]
-        fc = plan.Forecast(start, f[:, 0], f[:, 1], hour_profile(d["household"], local_hour, i, local[i].hour),
-                           hour_profile(other, local_hour, i, local[i].hour),
+        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
+        fc = plan.Forecast(start, f[:, 0], f[:, 1], hour_profile(d["household"], local_hour, i, plan_hours),
+                           hour_profile(other, local_hour, i, plan_hours),
                            np.full(plan.HOURS, d["wind"][max(0, i - 24 * unit.PER_HOUR):i].mean()))
-        pl = planner.make(fc, runs["plan"].state,[unit.baseline_shift((start + dt.timedelta(hours=h)).astimezone(TZ))
-                                   for h in range(plan.HOURS)])
-        plans.append(pl)
+        try:
+            pl = planner.make(fc, runs["plan"].state, [unit.baseline_shift(h) for h in plan_hours])
+            plans.append(pl)
+        except plan.Missing as why:
+            # spec: no plan on invented values; the previous plan's next hours run on, as a
+            # controller would keep its last plan, or the unit's own settings without one
+            refused.append(f"{start:%Y-%m-%d %H:%M} UTC: {why}")
+            log(f"  {start:%Y-%m-%d %H:%M} UTC: no plan ({why})")
+            if last is None:
+                pl = {"on": np.ones(plan.HOURS), "shift": np.array([unit.baseline_shift(h) for h in plan_hours])}
+            else:
+                pl = {"on": np.r_[last["on"][EVERY_H:], np.ones(EVERY_H)],
+                      "shift": np.r_[last["shift"][EVERY_H:], last["shift"][-EVERY_H:]], "cost": last.get("cost")}
+        last = pl
         sl = slice(i, i + n)
         hours = [local[j] for j in range(i, i + n, unit.PER_HOUR)]
         measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other[sl]))
@@ -151,52 +176,64 @@ def replay(d, p, k, forecasts, cfg, log=print):
             r.state.x = np.asarray(xs[-1])
             r.state.carry = tuple(float(c) for c in carry[1:])
             _, r.state.wear = costs.floor_wear(r.lw[-EVERY_H:], r.state.wear, cfg)
-        log(f"  {start:%Y-%m-%d %H:%M} UTC planned: expected {pl['cost']['total']:.2f} € over 48 h,"
-            f" off {int(plan.HOURS - pl['on'].sum())} h, shifts {pl['shift'][:EVERY_H].astype(int).tolist()} first 6 h")
-    return runs, plans, wear0, i0
+        if plans and pl is plans[-1]:
+            log(f"  {start:%Y-%m-%d %H:%M} UTC planned: expected {pl['cost']['total']:.2f} € over 48 h,"
+                f" off {int(plan.HOURS - pl['on'].sum())} h, shifts {pl['shift'][:EVERY_H].astype(int).tolist()} first 6 h")
+    return runs, plans, wear0, i0, refused
 
 
 CALIBRATE_OFFSETS = np.arange(-2.0, 2.01, 0.5)
-CALIBRATE_EDGES = np.arange(17.5, 19.51, 0.25)
+CALIBRATE_EDGES = np.arange(18.0, 19.51, 0.1)
+CALIBRATE_STEEPNESS = (0.25, 0.5, 1.0, 2.0, 4.0)  # factors on the comfort shares
+
+
+def least(offsets, totals):
+    """The offset of least cost: a parabola through the least three."""
+    j = int(np.clip(totals.argmin(), 1, len(totals) - 2))
+    a, b, _ = np.polyfit(offsets[j - 1:j + 2], totals[j - 1:j + 2], 2)
+    return float(np.clip(-b / (2 * a), offsets[0], offsets[-1])) if a > 0 else float(offsets[totals.argmin()])
 
 
 def calibrate(d, p, k, cfg, i0, n_hours, wear0, soc0):
-    """The comfort edge at which the unit's own settings are cheapest within their own freedom
-    (principal, 2026-12-09: the curve and schedule were tuned by hand, so they should sit near
-    a minimum): the baseline run with its whole shift schedule moved by each offset, priced
-    with each edge; returns, per edge, the offset of least cost (parabola through the least
-    three) and the cost by offset."""
+    """The comfort edge and steepness at which the unit's own settings are cheapest within
+    their own freedom (principal, 2026-12-09: the curve and schedule were tuned by hand, so
+    they should sit near a minimum). The baseline run moved along its two degrees of freedom:
+    the level (the whole shift schedule) and day against night (day hours up, the comfort
+    cost's night hours down by the same amount). For each edge and factor on the comfort
+    shares: the least-cost move along each. Returns {(edge, factor): (level, day_night)}."""
     sl = slice(i0, i0 + n_hours * unit.PER_HOUR)
     local = [dt.datetime.fromtimestamp(x, TZ) for x in d["t"][sl]]
     other = np.clip(d["total_load"] - d["space_heating"], 0, None)[sl]
     measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other))
     base_shift = np.array([unit.baseline_shift(h) for h in local])
-    runs = []
-    for off in CALIBRATE_OFFSETS:
-        drive = {"outdoor": d["outdoor"][sl], "pv": d["pv"][sl], "household": d["household"][sl],
-                 "wind": d["wind"][sl], "on": d["heating_on"][sl], "tank": d["tank"][sl],
-                 "target": unit.target(d["outdoor"][sl], base_shift + off, cfg["limits"])}
-        xs, q, e, tgt, _ = unit.simulate(p, k, d["states"][i0 - 1], drive, None, 2.0,
-                                         (float(d["heating_on"][i0 - 1]), 0.0, 1e9))
-        r = Run(plan.State(d["states"][i0 - 1], wear0, soc0))
-        r.add(local[::unit.PER_HOUR], np.asarray(xs), np.asarray(q), np.asarray(tgt), np.asarray(e),
-              list(d["heating_on"][sl]), measured, p)
-        runs.append((r, plan.heat_content(p, np.asarray(xs[-1]))))
+    day = np.array([0.0 if costs.is_night(h, cfg) else 1.0 for h in local]) * 2 - 1
+    runs = {}
+    for direction, along in (("level", np.ones_like(day)), ("day_night", day)):
+        for off in CALIBRATE_OFFSETS:
+            drive = {"outdoor": d["outdoor"][sl], "pv": d["pv"][sl], "household": d["household"][sl],
+                     "wind": d["wind"][sl], "on": d["heating_on"][sl], "tank": d["tank"][sl],
+                     "target": unit.target(d["outdoor"][sl], base_shift + off * along, cfg["limits"])}
+            xs, q, e, tgt, _ = unit.simulate(p, k, d["states"][i0 - 1], drive, None, 2.0,
+                                             (float(d["heating_on"][i0 - 1]), 0.0, 1e9))
+            r = Run(plan.State(d["states"][i0 - 1], wear0, soc0))
+            r.add(local[::unit.PER_HOUR], np.asarray(xs), np.asarray(q), np.asarray(tgt), np.asarray(e),
+                  list(d["heating_on"][sl]), measured, p)
+            runs[direction, float(off)] = (r, plan.heat_content(p, np.asarray(xs[-1])))
     out = {}
-    ref_heat = runs[list(CALIBRATE_OFFSETS).index(0.0)][1]
     for edge in CALIBRATE_EDGES:
-        c2 = copy.deepcopy(cfg)
-        c2["comfort"]["edge_c"] = float(edge)
-        totals = []
-        for r, heat in runs:
-            s = summary(price_days(r, wear0, c2))
-            # heat left in the house at the end, against no offset, at a COP of 3.5
-            totals.append(s["total"] - (heat - ref_heat) * cfg["energy"]["import_eur_per_kwh"] / 3.5)
-        totals = np.array(totals)
-        j = int(np.clip(totals.argmin(), 1, len(totals) - 2))
-        a, b, _ = np.polyfit(CALIBRATE_OFFSETS[j - 1:j + 2], totals[j - 1:j + 2], 2)
-        best = float(np.clip(-b / (2 * a), CALIBRATE_OFFSETS[0], CALIBRATE_OFFSETS[-1])) if a > 0 else float(CALIBRATE_OFFSETS[totals.argmin()])
-        out[float(edge)] = (best, totals)
+        for factor in CALIBRATE_STEEPNESS:
+            c2 = copy.deepcopy(cfg)
+            c2["comfort"]["edge_c"] = float(edge)
+            c2["comfort"]["share_points"] = [[kb, s * factor] for kb, s in cfg["comfort"]["share_points"]]
+            best = []
+            for direction in ("level", "day_night"):
+                ref = runs[direction, 0.0][1]
+                # heat left in the house at the end, against no move, bought back at a COP of 3.5
+                totals = np.array([summary(price_days(runs[direction, float(o)][0], wear0, c2))["total"]
+                                   - (runs[direction, float(o)][1] - ref) * cfg["energy"]["import_eur_per_kwh"] / 3.5
+                                   for o in CALIBRATE_OFFSETS])
+                best.append(least(CALIBRATE_OFFSETS, totals))
+            out[round(float(edge), 2), factor] = tuple(best)
     return out
 
 
@@ -244,11 +281,13 @@ def main(fit_path, unit_path, forecast_path, out, *flags):
     d = {k: dz[k] for k in dz.files}
     k = json.load(open(unit_path))["K_kw_per_k"]
     forecasts = read_forecasts(forecast_path)
-    runs, plans, wear0, i0 = replay(d, p, k, forecasts, cfg)
+    runs, plans, wear0, i0, refused = replay(d, p, k, forecasts, cfg)
     days = {name: price_days(r, wear0, cfg) for name, r in runs.items()}
     err = model_error(d, runs, i0)
     rep = [f"# Replay of room-heating plans, {min(days['plan'])} to {max(days['plan'])}", "",
            f"Unit model K = {k:.3f} kW/K; ETA = {p['ETA']}; {len(plans)} plans, one every {EVERY_H} h.", "",
+           f"Starts without a plan (the previous plan ran on): {len(refused)}"
+           + "".join(f"\n- {r}" for r in refused), "",
            "## Cost figures used", "", "```", json.dumps(cfg, indent=1), "```", "",
            "## Per day: plan against baseline (both on the model)", ""]
     rows = []
@@ -276,12 +315,14 @@ def main(fit_path, unit_path, forecast_path, out, *flags):
                        "measured", "leaving water RMSE K"])]
     if "--calibrate" in flags:
         cal = calibrate(d, p, k, cfg, i0, len(runs["baseline"].hours), wear0, float(forecasts[min(forecasts)][0, 2]))
-        rep += ["", "## Calibration: the comfort edge at which the unit's own settings are cheapest", "",
-                "The baseline with its whole shift schedule moved by an offset (the recorded on/off state kept);"
-                " for each edge, the offset of least total cost. The edge where that offset is 0 is the one the"
-                " hand-tuned settings imply, on the model's dining room value.", "",
-                fmt_table([[f"{e:.2f}", f"{b:+.2f}"] + [f"{t:.2f}" for t in tot] for e, (b, tot) in cal.items()],
-                          ["edge °C", "best offset K"] + [f"€ at {o:+.1f}" for o in CALIBRATE_OFFSETS])]
+        rep += ["", "## Calibration: the comfort figures at which the unit's own settings are cheapest", "",
+                "The baseline (recorded on/off state kept) moved along its two degrees of freedom: the level of the"
+                " whole shift schedule, and day against night. Each cell: the least-cost move along each, in K"
+                " (level / day against night), for an edge on the model's dining room value and a factor on the"
+                " comfort shares. Where both are near 0, the hand-tuned settings agree with the cost figures.", "",
+                fmt_table([[f"{e:.1f}"] + [f"{cal[e, f][0]:+.2f} / {cal[e, f][1]:+.2f}" for f in CALIBRATE_STEEPNESS]
+                           for e in sorted({e for e, _ in cal})],
+                          ["edge °C"] + [f"shares × {f}" for f in CALIBRATE_STEEPNESS])]
     if "--sensitivity" in flags:
         rep += ["", "## Sensitivity: each figure halved and doubled", "",
                 "Totals of the plan's run; euros at the starting figures, so that the rows compare.", ""]
@@ -290,7 +331,7 @@ def main(fit_path, unit_path, forecast_path, out, *flags):
             for factor in (0.5, 2.0):
                 c2 = copy.deepcopy(cfg)
                 c2[section][key] *= factor
-                r2, _, _, _ = replay(d, p, k, forecasts, c2, log=lambda *_: None)
+                r2, _, _, _, _ = replay(d, p, k, forecasts, c2, log=lambda *_: None)
                 s2 = summary(price_days(r2["plan"], wear0, cfg))
                 rows.append([f"{section}.{key} × {factor}", f"{s2['total'] - sp['total']:+.2f}",
                              f"{s2['energy'] - sp['energy']:+.2f}", f"{s2['below_edge_h'] - sp['below_edge_h']:+.0f}",
@@ -303,6 +344,14 @@ def main(fit_path, unit_path, forecast_path, out, *flags):
     print("\n".join(rep[rep.index("## Totals (plan / baseline)"):]))
 
     hrs = runs["plan"].hours
+    pv_h = unit.hourly(d["pv"][i0:i0 + len(hrs) * unit.PER_HOUR])
+    with open(out + "_hourly.csv", "w") as f:  # by hour, for a closer look at single days (E4)
+        f.write("local_hour,pv_kwh,plan_hp_kwh,baseline_hp_kwh,plan_import_kwh,baseline_import_kwh,"
+                "plan_dining,baseline_dining\n")
+        a, b = runs["plan"], runs["baseline"]
+        for j, h in enumerate(hrs):
+            f.write(f"{h:%Y-%m-%dT%H:%M},{pv_h[j]:.3f},{a.hp[j]:.3f},{b.hp[j]:.3f},{a.imp[j]:.3f},{b.imp[j]:.3f},"
+                    f"{a.dining[j]:.2f},{b.dining[j]:.2f}\n")
     fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True, constrained_layout=True)
     for name, c in (("plan", "C1"), ("baseline", "C0")):
         r = runs[name]

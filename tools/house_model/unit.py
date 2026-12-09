@@ -153,6 +153,8 @@ def main(fit_path, out):
              "on": d["heating_on"], "tank": d["tank"], "target": target(d["outdoor"], shifts, cfg["limits"])}
     xs, q, e, _, _ = simulate(p, u["K_kw_per_k"], d["states"][0], drive)
     xs, q, e = np.asarray(xs), np.asarray(q), np.asarray(e)
+    # xs[i] is the state after step i, at t[i + 1]; line the states up with t[i] for the comparison
+    xs = np.concatenate([d["states"][:1], xs[:-1]])
     obs = np.asarray(house.observe(p, xs))
     Y = d["Y"]
     print(f"unit model: K = {u['K_kw_per_k']:.3f} kW/K ({u['hours_used']} hours with heating on and no tank heating)")
