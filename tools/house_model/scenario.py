@@ -81,6 +81,11 @@ def main(fit_path, unit_path, out, *paths):
                 f"Hours off in the plans' first 6 h: {sum(int((pl['on'][:replay.EVERY_H] == 0).sum()) for pl in plans)};"
                 f" PV in the period"
                 f" {d['pv'].sum() / unit.PER_HOUR:.0f} kWh, mean outdoor {d['outdoor'].mean():.1f} °C.", ""]
+        n_h = len(runs["baseline"].hours)
+        cmp = replay.compare_schedules(d, p, k, cfg, i0, n_h, wear0, 0.5, np.ones(n_h * unit.PER_HOUR),
+                                       (runs["plan"], plan.heat_content(p, runs["plan"].state.x)))
+        rep += ["Your settings, the curve alone and the best fixed daily schedule (chosen with hindsight over"
+                " the period), all always on, against the optimizer:", "", replay.schedules_table(cmp), ""]
         print(f"{name}: plan {sp['total']:.2f} €, baseline {sb['total']:.2f} €", flush=True)
     open(out + ".md", "w").write("\n".join(rep) + "\n")
 

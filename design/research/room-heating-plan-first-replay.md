@@ -24,6 +24,18 @@ The plan saves 1.79 € (2.6 %) over nine days with almost no sun (1–7 kWh PV 
 
 **Scenarios on other seasons**, 16 days each: see the table in "For agents". They are not replays: the house was not recorded then, the forecasts are perfect, and your settings run always on, without the off windows you use. March and April show what the plan is for: it heats in the sunny hours and cuts import by a third or more.
 
+**How much of the gain a fixed daily schedule gets** (principal's question, 2026-12-09). Gain over your settings in € per 16 days (9 in December), totals evened out for the heat left in the house; the fixed schedules are one shift per 3 hours, the same every day, chosen with hindsight for each period, optionally with one daily off window under the same restart limit as the plan:
+
+| Period | Best fixed schedule | With a daily off window | Optimizer | Share of the optimizer's gain |
+|---|---|---|---|---|
+| Dec (replay) | 0.17 | 0.17 | 1.75 | 10 % |
+| Feb | 2.11 | 2.11 (no window pays) | 3.71 | 57 % |
+| Mar | 2.55 | 3.48 (off 05:00 for 2 h) | 7.22 | 48 % |
+| Apr | 1.99 | 6.00 (off 00:00 for 8 h) | 6.94 | 86 % |
+| Oct | 5.12 | 11.75 (off 01:00 for 8 h) | 13.60 | 86 % |
+
+In the mild periods a fixed day plan, low at night or off, with a midday boost, gets most of the gain. In variable March the optimizer gets twice as much: telling a sunny day from a cloudy one is worth there. The curve without your daily schedule is worse than your settings in every period but October. The December row is partly circular, since the comfort edge was calibrated on your settings. A fixed schedule would need adjusting a few times a season; the scenarios give the optimizer perfect forecasts, which flatters it.
+
 **E4, a sunny day after a cloudy one:** on 4 and 7 December the plan put 0.6 and 1.1 kWh more into the PV hours than your settings; on 1 December it did not, since the day's 7 kWh of PV went to the household and the battery. December has too little sun for E4; the March and April scenarios show it.
 
 ## Caveats
@@ -45,7 +57,7 @@ ssh automation 'python3 -I - 2026-11-30T00:00 2026-12-09T00:00 6' < tools/house_
 ssh automation 'python3 -I - 2026-03-01 2026-03-21' < tools/house_model/extract_scenario.py > DATA/scen_mar.csv   # likewise oct, feb, apr
 python fit_two_zone.py DATA/grid.csv DATA/weather.csv DATA/fit all
 python unit.py DATA/fit.npz DATA/unit
-python replay.py DATA/fit.npz DATA/unit.json DATA/forecasts.csv DATA/replay --calibrate --sensitivity
+python replay.py DATA/fit.npz DATA/unit.json DATA/forecasts.csv DATA/replay --calibrate --sensitivity --schedules
 python scenario.py DATA/fit.npz DATA/unit.json DATA/scenarios DATA/scen_oct.csv DATA/scen_feb.csv DATA/scen_mar.csv DATA/scen_apr.csv
 ```
 
