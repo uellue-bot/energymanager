@@ -50,6 +50,9 @@ MAX_REPORT_AGE = {"sensor.dining_room_temperature": ("dining room thermometer", 
                   "sensor.rct_power_storage_consumer_power_p1": ("phase power", dt.timedelta(minutes=30)),
                   "sensor.altherma_climatecontrol_austrittswasser_temperatur": ("leaving water", dt.timedelta(hours=6))}
 PAST_HOURS = 24
+RETRY = dt.timedelta(minutes=5)   # after a failure other than a missing input
+STORE_FAILURE_MIN = 50            # from then on such a failure is stored as the hour's reason
+CURRENT_FOR = dt.timedelta(hours=1, minutes=30)  # a plan is served as current until its start + this
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan (
@@ -294,7 +297,7 @@ def served(conn, now):
     if row is None:
         return {"missing": "no plan made yet", "steps": [], "past": []}
     start, made_at, missing, body = row
-    if now - utc(start) > dt.timedelta(hours=2):
+    if now - utc(start) > CURRENT_FOR:
         return {"missing": f"no plan since {start}", "steps": [], "past": []}
     out = json.loads(body) if body else {"start": start, "made_at": made_at, "missing": missing, "steps": []}
     rows = dict(conn.execute("SELECT start, payload FROM plan WHERE start >= ? AND start <= ?",
@@ -335,14 +338,18 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
 
 
 def run_once(shadow, env, now):
+    """Make and store the plan of the current hour unless stored already. Returns whether the
+    hour is settled; a failure other than a missing input (for example a store that cannot be
+    opened while Home Assistant restarts) is retried, and stored from STORE_FAILURE_MIN on."""
     start = now.replace(minute=0, second=0, microsecond=0)
     conn = connect(env["EM_SHADOW_DB"])
     try:
         if conn.execute("SELECT 1 FROM plan WHERE start = ?", (iso(start),)).fetchone():
-            return
+            return True
         t = time.monotonic()
-        sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
+        sources = []
         try:
+            sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
             result = shadow.make(*sources, start, now)
             store(conn, start, now, result=result)
             s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
@@ -352,12 +359,15 @@ def run_once(shadow, env, now):
         except plan.Missing as why:
             store(conn, start, now, missing=str(why))
             print(f"{iso(now)} no plan for {iso(start)}: {why}", flush=True)
-        except Exception as e:  # stored, so that the previous plan is not served as current
-            store(conn, start, now, missing=f"failed: {type(e).__name__}: {e}")
+        except Exception as e:
             print(f"{iso(now)} no plan for {iso(start)}, failed:\n{traceback.format_exc()}", flush=True)
+            if now.minute < STORE_FAILURE_MIN:
+                return False
+            store(conn, start, now, missing=f"failed: {type(e).__name__}: {e}")
         finally:
             for s in sources:
                 s.close()
+        return True
     finally:
         conn.close()
 
@@ -373,15 +383,18 @@ def main():
     shadow = Shadow()
     while True:
         now = dt.datetime.now(UTC)
-        if now.minute >= RUN_AT_MIN:
+        settled = now.minute < RUN_AT_MIN
+        if not settled:
             try:  # a failure must not stop the hourly runs
-                run_once(shadow, env, now)
+                settled = run_once(shadow, env, now)
             except Exception:
                 print(f"{iso(now)} failed:\n{traceback.format_exc()}", flush=True)
         now = dt.datetime.now(UTC)
         next_run = now.replace(minute=RUN_AT_MIN, second=0, microsecond=0)
         if next_run <= now:
             next_run += dt.timedelta(hours=1)
+        if not settled:
+            next_run = min(next_run, now + RETRY)
         time.sleep((next_run - now).total_seconds())
 
 
