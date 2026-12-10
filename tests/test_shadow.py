@@ -171,6 +171,11 @@ class Record(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
 class Figures(unittest.TestCase):
+    def test_edge_on_the_thermometers_scale(self):  # principal, 2026-12-10
+        s = shadow.Shadow()
+        self.assertEqual(s.cfg["comfort"]["edge_c"], s.cfg["comfort"]["shadow_edge_c"])
+        self.assertEqual(s.cfg["comfort"]["edge_c"], 19.2)
+
     def test_round_trip(self):
         import tempfile
         p, k, wind = house.load_figures()

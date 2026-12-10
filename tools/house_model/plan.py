@@ -163,7 +163,8 @@ class Planner:
         dining = list(obs[:, 0])
         terms = {"energy": costs.energy(imp.sum(), feed.sum(), cfg), "comfort": costs.comfort(dining, hours, cfg),
                  "too_warm": costs.too_warm(dining, cfg), "floor_wear": wear,
-                 "stored_heat": self.stored_heat_cost(state.x, xs[-1], fc)}
+                 "stored_heat": self.stored_heat_cost(state.x, xs[-1], fc),
+                 "battery_end": self.battery_end_cost(state.soc, soc)}
         terms["total"] = sum(terms.values())
         return {"cost": terms, "dining": obs[:, 0], "corridor": obs[:, 1], "leaving_water": lw_h,
                 "hp_kwh": hp_kwh, "import_kwh": imp, "feed_in_kwh": feed, "soc_end": soc, "wear_end": wear_end,
@@ -176,6 +177,12 @@ class Planner:
         lost = heat_content(self.p, x_start) - heat_content(self.p, x_end)
         c = float(house.cop(self.p["ETA"], 30.0, float(np.mean(fc.outdoor[-24:]))))
         return lost * self.cfg["energy"]["import_eur_per_kwh"] / c
+
+    def battery_end_cost(self, soc_start, soc_end):
+        """The battery's charge at the plan's end, valued like the stored heat (principal,
+        2026-12-10): energy it lacks at the end is bought later at the import price, energy it
+        holds more saves that, both through one direction's loss."""
+        return (soc_start - soc_end) * headroom.BATTERY_KWH * headroom.ETA * self.cfg["energy"]["import_eur_per_kwh"]
 
     def make(self, fc, state, baseline_shift):
         """The cheapest plan of the family; baseline_shift: the unit's own hourly shifts."""

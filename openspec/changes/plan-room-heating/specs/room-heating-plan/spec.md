@@ -20,11 +20,19 @@ Given a start time, the recorded state up to then and the forecasts issued befor
 
 ### Requirement: The plan's cost is broken down by term
 
-Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost; and the stored heat cost, the heat the house loses between the plan's start and end priced at the import price over the heat pump's COP, so that switching off in the plan's last hours does not look free. Each term is reported on its own.
+Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost; and the stored heat cost, the heat the house loses between the plan's start and end priced at the import price over the heat pump's COP, so that switching off in the plan's last hours does not look free; and the battery's end cost (next requirement). Each term is reported on its own.
 
 #### Scenario: Terms add up (assumed)
 - **WHEN** a plan is returned
-- **THEN** it lists the five terms in euros, and their sum equals the plan's total cost
+- **THEN** it lists the six terms in euros, and their sum equals the plan's total cost
+
+### Requirement: The battery's charge at the end is priced
+
+The battery's end cost SHALL be the charge the battery lacks at the plan's end against its start, priced at the import price through one direction's loss, and negative when it holds more (principal, 2026-12-10, change shadow-room-heating-plan).
+
+#### Scenario: Battery left emptier (assumed)
+- **WHEN** a plan ends with the battery 20 percentage points emptier than it started
+- **THEN** its end cost is 0.2 × the battery's capacity × one direction's efficiency × the import price
 
 ### Requirement: Comfort cost below the comfort edge
 
