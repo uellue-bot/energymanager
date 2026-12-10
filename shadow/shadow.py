@@ -393,7 +393,8 @@ def run_once(shadow, env, now):
 
 
 EFFICIENCY_FILE = "efficiency.json"
-_efficiency_tried = None  # the local day of the last attempt
+EFFICIENCY_RETRY = dt.timedelta(hours=1)
+_efficiency_tried = None  # the time of the last attempt
 
 
 def load_efficiency():
@@ -409,14 +410,14 @@ def load_efficiency():
 
 def efficiency_once(shadow, env, now):
     """Compute the heat pump's efficiency for the days before today, once per local day; a
-    failure is not retried before the next day."""
+    failure (Home Assistant restarting, say) is retried an hour later."""
     global _efficiency_tried
     path = Path(env["EM_SHADOW_DB"]).with_name(EFFICIENCY_FILE)
     today = now.astimezone(TZ).date()
-    if _efficiency_tried == today or (
+    if (_efficiency_tried and now - _efficiency_tried < EFFICIENCY_RETRY) or (
             path.exists() and dt.datetime.fromtimestamp(path.stat().st_mtime, TZ).date() == today):
         return
-    _efficiency_tried = today
+    _efficiency_tried = now
     efficiency = load_efficiency()
     sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB")]
     try:
