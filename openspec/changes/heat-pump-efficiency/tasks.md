@@ -5,7 +5,7 @@
 
 ## 2. View
 
-- [ ] 2.1 REST sensor, recorder exclusion, view "Heat pump efficiency" (E19). Verify: YAML parses; the view on the host, a screenshot by the principal.
+- [x] 2.1 REST sensor, recorder exclusion, view "Heat pump efficiency" (E19). Verify: YAML parses; the view on the host, a screenshot by the principal (2026-12-10, test cce9ed9: "Lgtm!").
 - [x] 2.2 README section. Verify: reread as a newcomer.
 
 ## 3. Hallway test (deferred)
