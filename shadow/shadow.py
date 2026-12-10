@@ -393,8 +393,10 @@ def run_once(shadow, env, now):
 
 
 EFFICIENCY_FILE = "efficiency.json"
-EFFICIENCY_RETRY = dt.timedelta(hours=1)
+EFFICIENCY_QUICK_RETRIES = 3            # retried after RETRY (5 minutes) this often
+EFFICIENCY_RETRY = dt.timedelta(hours=1)  # then hourly
 _efficiency_tried = None  # the time of the last attempt
+_efficiency_failures = 0  # attempts in a row without a result
 
 
 def load_efficiency():
@@ -410,14 +412,18 @@ def load_efficiency():
 
 def efficiency_once(shadow, env, now):
     """Compute the heat pump's efficiency for the days before today, once per local day; a
-    failure (Home Assistant restarting, say) is retried an hour later."""
-    global _efficiency_tried
+    failure is retried after 5 minutes (Home Assistant restarting with a deploy), from the
+    fourth failure in a row on only hourly. Returns whether it is done for today."""
+    global _efficiency_tried, _efficiency_failures
     path = Path(env["EM_SHADOW_DB"]).with_name(EFFICIENCY_FILE)
     today = now.astimezone(TZ).date()
-    if (_efficiency_tried and now - _efficiency_tried < EFFICIENCY_RETRY) or (
-            path.exists() and dt.datetime.fromtimestamp(path.stat().st_mtime, TZ).date() == today):
-        return
+    if path.exists() and dt.datetime.fromtimestamp(path.stat().st_mtime, TZ).date() == today:
+        return True
+    wait = RETRY if _efficiency_failures < EFFICIENCY_QUICK_RETRIES else EFFICIENCY_RETRY
+    if _efficiency_tried and now - _efficiency_tried < wait:
+        return False
     _efficiency_tried = now
+    _efficiency_failures += 1  # reset below on success
     efficiency = load_efficiency()
     sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB")]
     try:
@@ -429,8 +435,10 @@ def efficiency_once(shadow, env, now):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(result))
     tmp.replace(path)
+    _efficiency_failures = 0
     print(f"{iso(now)} efficiency: {len(result['days'])} days, {result['room_starts']} starts of room heating,"
           f" {time.monotonic() - t:.0f} s", flush=True)
+    return True
 
 
 def main():
@@ -457,9 +465,12 @@ def main():
         if not settled:
             next_run = min(next_run, now + RETRY)
         try:  # once a day, after the hour's plan (change heat-pump-efficiency)
-            efficiency_once(shadow, env, now)
+            done = efficiency_once(shadow, env, now)
         except Exception:
+            done = False
             print(f"{iso(now)} efficiency failed:\n{traceback.format_exc()}", flush=True)
+        if not done:  # efficiency_once itself spaces the attempts
+            next_run = min(next_run, now + RETRY)
         now = dt.datetime.now(UTC)
         time.sleep(max(0.0, (next_run - now).total_seconds()))
 

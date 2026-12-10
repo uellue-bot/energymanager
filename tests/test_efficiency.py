@@ -61,6 +61,24 @@ class Efficiency(unittest.TestCase):
         d["tank"][51] = 1  # tank heating reported 5 minutes after the start
         self.assertEqual(efficiency.cause(50, 30, d), "tank")
 
+    def test_failures_retried_after_5_minutes_then_hourly(self):
+        import datetime as dt
+        import shadow
+        shadow._efficiency_tried, shadow._efficiency_failures = None, 0
+        t = dt.datetime(2026, 12, 10, 9, 5, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as d:  # no Home Assistant database: every attempt fails
+            env = {"EM_SHADOW_DB": f"{d}/shadow.sqlite", "EM_HA_DB": f"{d}/missing.db",
+                   "EM_ARCHIVE_DB": f"{d}/missing.db"}
+            attempts = []
+            for minutes in range(0, 120, 5):
+                now = t + dt.timedelta(minutes=minutes)
+                try:
+                    self.assertFalse(shadow.efficiency_once(None, env, now))
+                except Exception:
+                    attempts.append(minutes)
+        self.assertEqual(attempts, [0, 5, 10, 70])
+        shadow._efficiency_tried, shadow._efficiency_failures = None, 0
+
     def test_imported_by_the_service_run_as_a_script(self):
         # the container runs `python3 -I shadow.py`: shadow is __main__, its folder not on the path
         import subprocess
