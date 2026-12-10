@@ -49,6 +49,32 @@ services:
       # control strategies"): unit-panel-figures.csv.
       - ${EM_DATA_DIR:?set in .env}/unit:/unit:ro
 
+  # The hourly room-heating plan in shadow (change shadow-room-heating-plan): reads Home
+  # Assistant's recorder, the forecast archive and the collector's store, writes only its
+  # own record, and nothing to any device.
+  shadow:
+    build:
+      context: .
+      dockerfile: shadow/Dockerfile
+    restart: unless-stopped
+    # Host networking: the endpoint binds to 127.0.0.1 of this machine, where Home
+    # Assistant reaches it (design decision 9). The service makes no outgoing requests.
+    network_mode: host
+    environment:
+      EM_HA_DB: /ha/home-assistant_v2.db
+      EM_ARCHIVE_DB: /forecasts/forecasts.sqlite
+      EM_COLLECTOR_DB: /collector/collector.sqlite
+      EM_SHADOW_DB: /data/shadow.sqlite
+      EM_SHADOW_PORT: ${EM_SHADOW_PORT:-8767}
+      TZ: Europe/Berlin
+    volumes:
+      - ${EM_DATA_DIR:?set in .env}/shadow:/data
+      # Read-only: the stores are opened with mode=ro and their shared-memory files
+      # already exist while their writers run.
+      - ${EM_DATA_DIR:?set in .env}/homeassistant:/ha:ro
+      - ${EM_DATA_DIR:?set in .env}/forecasts:/forecasts:ro
+      - ${EM_DATA_DIR:?set in .env}/collector:/collector:ro
+
   collector:
     build: ./collector
     restart: unless-stopped

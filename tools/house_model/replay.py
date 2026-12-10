@@ -36,7 +36,6 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 TZ = plan.TZ
 EVERY_H = 6
-HISTORY_DAYS = 7  # household load profile for the plan: the mean by hour of day before the start
 
 
 def read_forecasts(path):
@@ -48,24 +47,8 @@ def read_forecasts(path):
     return {s: np.array(v) for s, v in by_start.items()}
 
 
-def hour_profile(values, local_hours, end, plan_hours):
-    """Mean by local hour of day over the HISTORY_DAYS before index end, for the local hours
-    of the plan (so a change to or from summer time keeps the clock)."""
-    lo = max(0, end - HISTORY_DAYS * 24 * unit.PER_HOUR)
-    v, h = values[lo:end], local_hours[lo:end]
-    means = np.array([v[h == k].mean() if (h == k).any() else np.nan for k in range(24)])
-    return means[[x.hour for x in plan_hours]]
-
-
-def wear_history(d, end, cfg):
-    """The floor wear average from the recorded leaving water before index end, measured as
-    the plans measure it: per hour, the mean leaving water while heating the floor."""
-    running = (d["space_heating"][:end] > 0.3) & (d["tank"][:end] == 0)
-    n = end - end % unit.PER_HOUR
-    lw = np.where(running, d["leaving_water"][:end], np.nan)[:n].reshape(-1, unit.PER_HOUR)
-    hourly_lw = [np.nanmean(r) if np.isfinite(r).any() else None for r in lw]
-    _, e = costs.floor_wear(hourly_lw, 0.0, cfg)
-    return e
+hour_profile = plan.hour_profile
+wear_history = plan.wear_history
 
 
 class Run:

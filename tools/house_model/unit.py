@@ -6,7 +6,8 @@ coupled to the house model (spec room-heating-plan; design decision 1).
 DATA/fit.npz comes from fit_two_zone.py. Fits the unit model on it, replays the recorded
 operation (heating curve and daily shift schedule, the recorded on/off state and tank
 heating) through unit and house model together, and prints the errors against what was
-measured (E3). Writes DATA/unit.json (the unit's fitted figures) and DATA/unit.png.
+measured (E3). Writes DATA/unit.json (the unit's fitted figures), DATA/unit.toml (house and
+unit figures for the shadow run, to copy to house_fit.toml) and DATA/unit.png.
 
 The leaving water follows target = curve(outdoor) + shift, within the unit's limits. Heat
 into the floors = K x (target - the floors' top-layer temperature) while room heating is on
@@ -24,13 +25,9 @@ from zoneinfo import ZoneInfo
 
 import jax
 import jax.numpy as jnp
-import matplotlib
 import numpy as np
 
 import house
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 TZ = ZoneInfo("Europe/Berlin")
@@ -186,6 +183,14 @@ def main(fit_path, out):
           f" tank heating; restarts of room heating in the schedule: {restarts(d['heating_on'])}")
     with open(out + ".json", "w") as f:
         json.dump(u | {"fit": fit_path}, f, indent=1)
+    house.write_figures(out + ".toml", p, u["K_kw_per_k"], float(np.mean(d["wind"])),
+                        f"The house and unit model's fitted figures, for the shadow run (shadow/shadow.py).\n"
+                        f"Written by unit.py; copy to tools/house_model/house_fit.toml. The fixed figures (ETA among\n"
+                        f"them) stay in house.py. Fit over {local[0]:%Y-%m-%d} to {local[-1]:%Y-%m-%d}.")
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True, constrained_layout=True)
     for j, (ax, name) in enumerate(zip(axes, ("Dining room", "Upper corridor"))):

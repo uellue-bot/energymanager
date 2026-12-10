@@ -331,6 +331,33 @@ The headroom of an hour is then found by trying: add extra consumption to that h
 - **A correction of the solar forecast is recorded, not shown.** Once the panels have produced at least 1 kWh in a day, the rest of that day's solar forecast can be scaled by what they produced against what was forecast. On 2027-01-31 and 2027-04-30 the recorded headroom forecasts, with and without it, are compared with what happened (issue uellue-bot/energymanager#17); the card switches to the corrected one only if it turns out better.
 - **Every headroom forecast is kept.** Once an hour the forecast archive stores its 192 quarter hours, with and without the correction, in the table `headroom_forecast` of its database (`<EM_DATA_DIR>/forecasts/forecasts.sqlite`), so they can be compared with what the inverter recorded.
 
+## Room heating plan (shadow)
+
+The dashboard's view "Room heating plan" shows, every hour, what an optimizer would do with the room heating over the next 48 h, and what it expects that to cost and save against the regular operation (the unit's heating curve and daily shift schedule, always on). It is advice only: nothing is switched, and the heat pump runs as before. The aim is to collect real plans next to what ran, to decide whether the optimizer is worth it (requirements S3, example E16).
+
+The view has a line with the expected cost and saving, then three charts, each 24 h back and 48 h ahead:
+
+1. **Inputs:** the outdoor temperature and the PV forecast the plan was made on, and the PV measured.
+2. **Leaving water:** the regular leaving water (grey), the plan's target (purple), and bars for the difference: red where the plan runs warmer, blue where cooler, grey where it would switch room heating off. Behind "now", each hour shows the first hour of the plan made then, and the measured leaving water (black), which also shows the tank heating's peaks.
+3. **Dining room:** the house model's value for the dining room thermometer under the plan and under the regular operation, the comfort edge (2 K lower at night), and the thermometer.
+
+### How it is computed
+
+The service `shadow` makes a plan at 20 minutes past each hour, for the hour that started then, with the planner and cost figures of `tools/house_model/` (`plan_costs.toml`; research note `design/research/room-heating-plan-first-replay.md`). It starts from the house's current state: the house model runs over the last three days on the measured heat pump power, and each 5-minute step is pulled a twelfth of the way towards the two room thermometers. The forecasts are the latest temperature forecast and the PV of the latest headroom forecast; the battery starts from its state of charge. The household's other consumption is the mean by hour of day over the last seven days. The model's fitted figures are in `tools/house_model/house_fit.toml`.
+
+The service reads Home Assistant's recorder, the forecast archive and the collector's store, all read-only, and makes no requests outside the host. It keeps every plan, and every hour without one with the reason, in `<EM_DATA_DIR>/shadow/shadow.sqlite` (table `plan`, the plan as JSON), and serves the latest at `http://127.0.0.1:8767/room-heating-plan`, reachable from this machine only.
+
+### How far to trust it
+
+- **The heat pump's efficiency is provisional** (ETA 0.403 in `house.py`) until the re-test from 2026-12-19. Expected costs and savings will move with it; the plans' shape less so.
+- **The regular operation is always on.** Off windows switched by hand are not known in advance, so on such days the regular prediction is warmer and dearer than what runs.
+- **Wind is a constant** (2 m/s, the mean of the fit's period) until wind is archived (change `record-wind`); its effect on the house is small.
+- **No plan is a valid answer.** When the temperature forecast is older than 3 h, no headroom forecast was made in the hour, the state of charge is older than 45 minutes, the dining room thermometer has not reported for 2 h, the inverter's powers for 30 minutes, or the leaving water for 6 h, the line says what is missing and the charts show a gap for that hour.
+
+### Setup
+
+Create the service's folder, writable by the container's user (uid 1000): `mkdir -p "<EM_DATA_DIR>/shadow"`, then `sudo chown 1000:1000 "<EM_DATA_DIR>/shadow"` if your user has another uid. `tools/deploy.sh` builds and starts it with the rest of the stack; the image is about 1 GB (jax). Check: `docker compose logs shadow` shows one line per hour, e.g. `plan for 2026-12-10T06:00:00Z: 10.43 € over 48 h, regular 10.81 € (-0.38), 3 s`.
+
 ## Comfort votes
 
 How warm the house feels does not follow the room temperature alone: with floor heating, the warm floor counts too, and after a change of weather the walls lag behind. To find out how, the overview's second card asks "How warm does the house feel?" with five buttons: cool (−2), slightly cool (−1), neutral (0), slightly warm (+1), warm (+2), the middle of the thermal sensation scale used in comfort research (ASHRAE 55, ISO 10551).

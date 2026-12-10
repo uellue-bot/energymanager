@@ -4,6 +4,9 @@
 Units: hours, kW, K; capacities in kWh/K, conductances in kW/K. State x = (top layer and
 room of the ground floor, top layer and room of the upper floor).
 """
+import tomllib
+from pathlib import Path
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -52,6 +55,26 @@ def observe(p, x):
 def floor_temperature(x):
     """The top layers' mean, weighted by floor area: what the floor water meets."""
     return SHARE_L * x[..., 0] + (1 - SHARE_L) * x[..., 2]
+
+
+FIT_FIGURES = Path(__file__).with_name("house_fit.toml")
+
+
+def load_figures(path=FIT_FIGURES):
+    """Parameters (fitted and fixed), the unit model's K and the wind from house_fit.toml."""
+    with open(path, "rb") as f:
+        t = tomllib.load(f)
+    return {**t["house"], **FIXED}, t["unit"]["K_kw_per_k"], t["inputs"]["wind_ms"]
+
+
+def write_figures(path, p, k, wind_ms, comment):
+    """house_fit.toml from a fit's parameters p (fixed ones are left out), K and the wind."""
+    lines = [f"# {line}" for line in comment.splitlines()] + ["", "[house]"]
+    lines += [f"{name} = {p[name]:.6g}" for name in p if name not in FIXED]
+    lines += ["", "[unit]", f"K_kw_per_k = {k:.6g}", "", "[inputs]",
+              "# Wind is not archived yet (change record-wind): the fit period's mean.", f"wind_ms = {wind_ms:.3g}"]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def load_fit(path):

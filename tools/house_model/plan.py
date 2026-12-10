@@ -87,6 +87,29 @@ def battery(pv_kw, load_kw, soc):
     return imp, np.clip(feed, 0, None), socs[-1]
 
 
+HISTORY_DAYS = 7  # household load profile for the plan: the mean by hour of day before the start
+
+
+def hour_profile(values, local_hours, end, plan_hours):
+    """Mean by local hour of day over the HISTORY_DAYS before index end, for the local hours
+    of the plan (so a change to or from summer time keeps the clock)."""
+    lo = max(0, end - HISTORY_DAYS * 24 * unit.PER_HOUR)
+    v, h = values[lo:end], local_hours[lo:end]
+    means = np.array([v[h == k].mean() if (h == k).any() else np.nan for k in range(24)])
+    return means[[x.hour for x in plan_hours]]
+
+
+def wear_history(d, end, cfg):
+    """The floor wear average from the recorded leaving water before index end, measured as
+    the plans measure it: per hour, the mean leaving water while heating the floor."""
+    running = (d["space_heating"][:end] > 0.3) & (d["tank"][:end] == 0)
+    n = end - end % unit.PER_HOUR
+    lw = np.where(running, d["leaving_water"][:end], np.nan)[:n].reshape(-1, unit.PER_HOUR)
+    hourly_lw = [np.nanmean(r) if np.isfinite(r).any() else None for r in lw]
+    _, e = costs.floor_wear(hourly_lw, 0.0, cfg)
+    return e
+
+
 def heat_content(p, x):
     """kWh of heat in the house model's state above 0 °C (only differences matter)."""
     return house.FIXED["C_s"] * (x[0] + x[2]) + p["C_l"] * x[1] + p["C_u"] * x[3]
