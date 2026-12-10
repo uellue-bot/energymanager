@@ -26,9 +26,9 @@ rest:
 
   # The heat pump's efficiency (change heat-pump-efficiency): daily COP measured against the
   # data book and the model, compressor starts and what one costs. State = the number of
-  # days; computed once a day.
+  # days; computed once a day, read every 5 minutes so that a new result shows soon.
   - resource: http://127.0.0.1:8767/heat-pump-efficiency
-    scan_interval: 3600
+    scan_interval: 300
     sensor:
       - name: Heat pump efficiency
         unique_id: energymanager_heat_pump_efficiency
