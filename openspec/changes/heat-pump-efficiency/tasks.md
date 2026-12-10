@@ -1,7 +1,7 @@
 ## 1. Computation
 
 - [x] 1.1 Daily COP, references, starts by cause, run lengths, COP after a start (`shadow/efficiency.py`). Verify: tests (data book at 35 °C, panel rows, defrost dips, causes); a run on a copy of the host's data (8 days with a COP of 4.1–5.1; 2 starts of room heating, so no cost per start).
-- [ ] 1.2 Once a day in the shadow service, served at `/heat-pump-efficiency`. Verify: on the host, the log line and the endpoint.
+- [x] 1.2 Once a day in the shadow service, served at `/heat-pump-efficiency`. Verify: on the host, the log line and the endpoint (2026-12-10, test cce9ed9: failed while Home Assistant restarted, computed 5 minutes later, 21 days, 8 runs).
 
 ## 2. View
 
