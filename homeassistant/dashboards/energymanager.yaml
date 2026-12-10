@@ -751,11 +751,14 @@ views:
             layout:
               height: 340
               margin: {l: 60, r: 20, t: 10, b: 50}
-              showlegend: false
+              legend: {orientation: h, x: 0, y: 1.15}
               xaxis: {type: linear, title: {text: Minutes since the start}}
               yaxis: {title: {text: COP relative to steady}}
             entities:
               - entity: ""
+                name: >-
+                  $ex `Mean over ${hass.states["sensor.heat_pump_efficiency"]?.attributes.room_starts ?? 0}
+                  starts of room heating`
                 type: scatter
                 mode: lines+markers
                 line: {color: "#6a1b9a", shape: hv}
@@ -767,6 +770,14 @@ views:
                   $ex getFromConfig("entities.0.customdata").map(b => b.ratio /
                   hass.states["sensor.heat_pump_efficiency"].attributes.steady_ratio)
                 hovertemplate: "%{x} min: %{y:.2f} of steady, from %{customdata.n} starts<extra></extra>"
+              - entity: ""
+                name: Steady running
+                type: scatter
+                mode: lines
+                line: {color: "#757575", dash: dash}
+                x: [0, 115]
+                y: [1, 1]
+                hoverinfo: skip
 
           - type: custom:plotly-graph
             title: Compressor starts per day, by cause
@@ -805,19 +816,30 @@ views:
                 y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_while_off)
 
           - type: custom:plotly-graph
-            title: How long the compressor runs per start (E19)
+            title: How long the compressor runs per start (E19), coloured by cause as above
             raw_plotly_config: true
             layout:
-              height: 300
+              height: 320
               margin: {l: 60, r: 20, t: 10, b: 50}
               showlegend: false
-              xaxis: {type: linear, title: {text: Run length (hours)}}
-              yaxis: {title: {text: Runs}}
+              xaxis: {type: date}
+              yaxis: {type: log, title: {text: Run length (hours, log scale)}}
             entities:
               - entity: ""
-                type: histogram
-                marker: {color: "#757575"}
-                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.run_minutes ?? []).map(m => m / 60)
+                type: scatter
+                mode: markers
+                customdata: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.runs ?? []
+                x: $ex getFromConfig("entities.0.customdata").map(r => new Date(r.start))
+                y: $ex getFromConfig("entities.0.customdata").map(r => r.hours)
+                marker:
+                  size: 11
+                  color: >-
+                    $ex getFromConfig("entities.0.customdata").map(r => ({cycling: "#e53935",
+                    after_off: "#8d6e63", tank: "#fbc02d", while_off: "#9e9e9e"})[r.cause] ?? "#212121")
+                  symbol: >-
+                    $ex getFromConfig("entities.0.customdata").map(r => r.ongoing || !r.cause ? "circle-open" : "circle")
+                hovertemplate: |-
+                  %{x}: %{y:.1f} h, start: %{customdata.cause}<br>(open circle: began before the record or still running)<extra></extra>
 
   # A first try at comparing control strategies (examples E20 to E22), to be
   # tested on the data. Net cost = grid import x grid price - feed-in x feed-in

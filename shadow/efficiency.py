@@ -48,12 +48,19 @@ PART_LOAD_35 = ((-7.0, 2.99), (2.0, 4.35), (7.0, 6.70), (12.0, 8.65))
 
 
 def data_book(points, outdoor, leaving_water):
-    """The data book's COP at 35 °C, interpolated in outdoor temperature (held beyond the
-    points), moved to the actual leaving water by the ratio of Carnot COPs."""
+    """The data book's COP at 35 °C, interpolated in outdoor temperature (NaN outside the
+    points: the data book says nothing there), moved to the actual leaving water by the ratio
+    of Carnot COPs."""
     xs, ys = zip(*points)
-    at35 = np.interp(outdoor, xs, ys)
+    at35 = np.interp(outdoor, xs, ys, left=np.nan, right=np.nan)
     ratio = np.asarray(house.cop(1.0, leaving_water, outdoor)) / np.asarray(house.cop(1.0, 35.0, outdoor))
     return at35 * ratio
+
+
+def nullable(value, digits=2):
+    """A number for the payload; NaN becomes null."""
+    value = float(value)
+    return None if np.isnan(value) else round(value, digits)
 
 
 def panel_days(path):
@@ -165,8 +172,8 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
                **{f"starts_{c}": n for c, n in by_day.get(day, dict.fromkeys(CAUSES, 0)).items()}}
         if lw_day is not None:
             row["cop_model"] = round(float(house.cop(p["ETA"], lw_day, out_day)), 2)
-            row["cop_full_load"] = round(float(data_book(FULL_LOAD_35, out_day, lw_day)), 2)
-            row["cop_part_load"] = round(float(data_book(PART_LOAD_35, out_day, lw_day)), 2)
+            row["cop_full_load"] = nullable(data_book(FULL_LOAD_35, out_day, lw_day))
+            row["cop_part_load"] = nullable(data_book(PART_LOAD_35, out_day, lw_day))
         days.append(row)
 
     # COP after a start of room heating, relative to the model's COP at that moment
@@ -195,14 +202,17 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
             # start, weighted by the share of starts still running at this step
             cost_kwh += e_mean * (1 - r / steady_ratio) * unit.STEP_H * len(idx) / max(len(room_starts), 1)
     enough = steady_ratio is not None and len(room_starts) >= MIN_STARTS_FOR_COST
-    lengths = [round((b - a) * 5) for a, b, _ in starts]
+    # every run, the one going at the start of the record without a cause
+    causes = {a: why for a, _, why in starts}
+    run_list = [{"start": shadow.iso(dt.datetime.fromtimestamp(t[a], UTC)), "hours": round((b - a) * unit.STEP_H, 2),
+                 "cause": causes.get(a), "ongoing": b == t.size} for a, b in all_runs]
     # reference curves over outdoor temperature at the period's mean leaving water
     lws = [r["leaving_water_c"] for r in days if r["leaving_water_c"] is not None]
     lw_ref = float(np.mean(lws)) if lws else 30.0
     grid_c = np.arange(-10.0, 16.0)
     curves = {"leaving_water_c": round(lw_ref, 1), "outdoor_c": grid_c.tolist(),
-              "full_load": np.round(data_book(FULL_LOAD_35, grid_c, lw_ref), 2).tolist(),
-              "part_load": np.round(data_book(PART_LOAD_35, grid_c, lw_ref), 2).tolist(),
+              "full_load": [nullable(v) for v in data_book(FULL_LOAD_35, grid_c, lw_ref)],
+              "part_load": [nullable(v) for v in data_book(PART_LOAD_35, grid_c, lw_ref)],
               "model": np.round(np.asarray(house.cop(p["ETA"], lw_ref, grid_c)), 2).tolist()}
     return {"made_at": shadow.iso(now), "first_day": days[0]["date"] if days else None, "days": days,
             "after_start": bins, "steady_ratio": None if steady_ratio is None else round(steady_ratio, 3),
@@ -211,4 +221,4 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
             "cost_per_start_kwh": round(cost_kwh, 3) if enough else None,
             "cost_per_start_eur": round(cost_kwh * shadow.costs.load()["energy"]["import_eur_per_kwh"], 3)
             if enough else None,
-            "run_minutes": lengths, "curves": curves}
+            "runs": run_list, "curves": curves}
