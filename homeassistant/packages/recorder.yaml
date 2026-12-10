@@ -11,6 +11,8 @@ recorder:
       - sensor.forecast_archive_control_strategies
       # The archive keeps its own record of the headroom forecasts (E25).
       - sensor.forecast_archive_solar_headroom
+      # The shadow service keeps every plan itself (change shadow-room-heating-plan).
+      - sensor.room_heating_plan
       # The way to a comfort vote; sensor.comfort_vote is the record.
       - input_select.comfort_vote_selected
       - input_text.comfort_vote_selected_at

@@ -1,0 +1,25 @@
+# The room-heating plan in shadow (requirements S3, example E16; change
+# shadow-room-heating-plan): advice only, nothing is switched. State = the plan's
+# expected saving over 48 h against the regular operation, in €; the 48 hourly steps
+# in `steps`, the first hour of each plan of the last 24 h in `past`, totals in `plan`
+# and `regular`; without a plan, the reason in `missing`. Not recorded (see
+# recorder.yaml): the shadow service keeps its own record.
+rest:
+  - resource: http://127.0.0.1:8767/room-heating-plan
+    scan_interval: 300
+    sensor:
+      - name: Room heating plan
+        unique_id: energymanager_room_heating_plan
+        unit_of_measurement: "€"
+        value_template: >-
+          {{ (value_json.regular.cost_eur.total - value_json.plan.cost_eur.total) | round(2)
+             if value_json.steps else none }}
+        json_attributes:
+          - start
+          - made_at
+          - missing
+          - steps
+          - past
+          - plan
+          - regular
+          - estimate

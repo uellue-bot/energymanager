@@ -390,6 +390,254 @@ views:
               return entity.attributes.hours.map(
                 h => [new Date(h.start).getTime(), h.weather_estimate_wh]);
 
+  # The room-heating plan in shadow (S3, E16; change shadow-room-heating-plan):
+  # advice only, nothing is switched. 24 h back and 48 h ahead; the past part shows
+  # the first hour of each plan made then, next to what was measured.
+  - title: Room heating plan
+    path: room-heating-plan
+    panel: true
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: markdown
+            content: |-
+              {% set s = 'sensor.room_heating_plan' %}
+              {% set p = state_attr(s, 'plan') %}{% set r = state_attr(s, 'regular') %}
+              {% if state_attr(s, 'missing') or not p %}**No plan:** {{ state_attr(s, 'missing') or 'not available' }}
+              {% else %}**Plan for the next 48 h, advice only.** Expected cost {{ p.cost_eur.total }} € against {{ r.cost_eur.total }} € for the regular operation (curve and daily schedule, always on): **{{ states(s) }} € saved**. Grid import {{ p.import_kwh }} against {{ r.import_kwh }} kWh, heat pump electricity {{ p.hp_kwh }} against {{ r.hp_kwh }} kWh. Hours below the comfort edge {{ p.below_edge_h }} against {{ r.below_edge_h }}; off {{ p.off_h }} h, restarts {{ p.restarts }}. Made {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%H:%M') }}. Dining room now: model {{ state_attr(s, 'estimate').dining_model_c }} °C, thermometer {{ state_attr(s, 'estimate').dining_measured_c }} °C.{% endif %}
+
+          # Panel 1: what the plan is made on.
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Inputs (forecast ahead, measured PV behind)
+            graph_span: 72h
+            span:
+              start: hour
+              offset: -24h
+            now:
+              show: true
+              label: now
+            yaxis:
+              - id: temp
+                decimals: 0
+              - id: kw
+                opposite: true
+                min: 0
+                decimals: 1
+            apex_config:
+              legend:
+                show: true
+            series:
+              - entity: sensor.room_heating_plan
+                name: Outdoor °C, forecast the plan used
+                yaxis_id: temp
+                color: "#8e24aa"
+                type: line
+                curve: stepline
+                stroke_width: 1.5
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.outdoor_c]);
+              - entity: sensor.room_heating_plan
+                name: PV kW, forecast the plan used
+                yaxis_id: kw
+                color: "#fbc02d"
+                type: column
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.pv_kw]);
+              - entity: sensor.rct_power_storage_all_generators_power
+                name: PV kW, measured
+                yaxis_id: kw
+                color: "#212121"
+                type: line
+                curve: stepline
+                stroke_width: 1.5
+                transform: "return x / 1000;"
+                show:
+                  legend_value: false
+                group_by:
+                  func: avg
+                  duration: 1h
+
+          # Panel 2: leaving water, regular against planned; bars: planned minus regular.
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Leaving water (°C); bars = plan minus regular (K), red warmer, blue cooler, grey off
+            graph_span: 72h
+            span:
+              start: hour
+              offset: -24h
+            now:
+              show: true
+              label: now
+            yaxis:
+              # 20-40 °C: tank heating's peaks (above 50 °C) run off the top
+              - id: lw
+                min: 20
+                max: 40
+                decimals: 0
+              - id: shift
+                opposite: true
+                min: -8
+                max: 8
+                decimals: 0
+              - id: off
+                show: false
+                min: 0
+                max: 1
+            apex_config:
+              legend:
+                show: true
+            series:
+              - entity: sensor.room_heating_plan
+                name: Room heating off (plan)
+                yaxis_id: off
+                color: "#9e9e9e"
+                opacity: 0.3
+                type: column
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.on === 0 ? 1 : 0]);
+              - entity: sensor.room_heating_plan
+                name: Warmer than regular (K)
+                yaxis_id: shift
+                color: "#e53935"
+                type: column
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(),
+                    s.leaving_water_c == null ? 0 : Math.max(0, s.leaving_water_c - s.regular_leaving_water_c)]);
+              - entity: sensor.room_heating_plan
+                name: Cooler than regular (K)
+                yaxis_id: shift
+                color: "#1e88e5"
+                type: column
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(),
+                    s.leaving_water_c == null ? 0 : Math.min(0, s.leaving_water_c - s.regular_leaving_water_c)]);
+              - entity: sensor.room_heating_plan
+                name: Regular (curve and daily schedule), predicted
+                yaxis_id: lw
+                color: "#757575"
+                type: line
+                curve: stepline
+                stroke_width: 2
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.regular_leaving_water_c]);
+              - entity: sensor.room_heating_plan
+                name: Plan, target
+                yaxis_id: lw
+                color: "#6a1b9a"
+                type: line
+                curve: stepline
+                stroke_width: 2
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.leaving_water_c]);
+              - entity: sensor.altherma_climatecontrol_austrittswasser_temperatur
+                name: Measured (tank heating included)
+                yaxis_id: lw
+                color: "#212121"
+                type: line
+                stroke_width: 1
+                show:
+                  legend_value: false
+                group_by:
+                  func: avg
+                  duration: 15min
+
+          # Panel 3: the rooms against the comfort edge.
+          - type: custom:apexcharts-card
+            header:
+              show: true
+              title: Dining room (°C), model value against the comfort edge
+            graph_span: 72h
+            span:
+              start: hour
+              offset: -24h
+            now:
+              show: true
+              label: now
+            yaxis:
+              - decimals: 1
+            apex_config:
+              legend:
+                show: true
+            series:
+              - entity: sensor.room_heating_plan
+                name: Comfort edge (lower at night)
+                color: "#43a047"
+                type: line
+                curve: stepline
+                stroke_width: 1.5
+                stroke_dash: 4
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.edge_c]);
+              - entity: sensor.room_heating_plan
+                name: Regular operation, predicted (hourly mean)
+                color: "#757575"
+                type: line
+                curve: stepline
+                stroke_width: 2
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.regular_dining_c]);
+              - entity: sensor.room_heating_plan
+                name: Plan, predicted (hourly mean)
+                color: "#6a1b9a"
+                type: line
+                curve: stepline
+                stroke_width: 2
+                show:
+                  legend_value: false
+                data_generator: |
+                  const a = entity.attributes;
+                  const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+                  return rows.map(s => [new Date(s.start).getTime(), s.dining_c]);
+              - entity: sensor.dining_room_temperature
+                name: Thermometer, measured
+                color: "#212121"
+                type: line
+                stroke_width: 1
+                show:
+                  legend_value: false
+                group_by:
+                  func: avg
+                  duration: 15min
+
   # A first try at comparing control strategies (examples E20 to E22), to be
   # tested on the data. Net cost = grid import x grid price - feed-in x feed-in
   # tariff; prices in the archive's settings (.env.example). One card over the

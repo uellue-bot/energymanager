@@ -1,0 +1,387 @@
+"""The shadow run: every hour a 48 h plan for room heating from the live state of the house,
+kept and served for the dashboard (change shadow-room-heating-plan). Advice only: it reads
+Home Assistant's recorder, the forecast archive and the collector's store, all read-only, and
+writes nothing to any device.
+
+    python3 shadow.py
+
+Environment: EM_HA_DB, EM_ARCHIVE_DB, EM_COLLECTOR_DB (read), EM_SHADOW_DB (its own record),
+EM_SHADOW_PORT (default 8767, on 127.0.0.1). Serves GET /room-heating-plan.
+"""
+import datetime as dt
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools" / "house_model"), str(ROOT / "archive")]
+
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+
+import costs  # noqa: E402
+import extract_inputs  # noqa: E402
+import house  # noqa: E402
+import inputs  # noqa: E402
+import plan  # noqa: E402
+import unit  # noqa: E402
+
+UTC = dt.timezone.utc
+TZ = plan.TZ
+STEP = extract_inputs.STEP
+RECORD_DAYS = plan.HISTORY_DAYS   # read from the recorder: the load profile's days
+ESTIMATE_DAYS = 3                 # the house model's state: run over the last days
+GAIN = 1 / 12                     # per 5-minute step towards the thermometers: one hour's time constant
+RUN_AT_MIN = 20                   # after the archive's hourly headroom record (design 7)
+MAX_AGE = {"temperature forecast": dt.timedelta(hours=3), "state of charge": dt.timedelta(minutes=45)}
+# The newest report each recorded input must have before a plan's start (Home Assistant's
+# last_reported_ts, which moves on also when the value stays the same). Limits above the
+# longest gaps seen 2026-12-07 to 12-10: dining room 75 min, inverter 2 min, leaving water
+# 140 min. The upper corridor's thermometer reports up to 5 h apart and is not required.
+MAX_REPORT_AGE = {"sensor.dining_room_temperature": ("dining room thermometer", dt.timedelta(hours=2)),
+                  "sensor.rct_power_storage_consumer_power": ("household load", dt.timedelta(minutes=30)),
+                  "sensor.rct_power_storage_consumer_power_p1": ("phase power", dt.timedelta(minutes=30)),
+                  "sensor.altherma_climatecontrol_austrittswasser_temperatur": ("leaving water", dt.timedelta(hours=6))}
+PAST_HOURS = 24
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS plan (
+    start TEXT PRIMARY KEY,   -- UTC, ISO 8601, the plan's first hour
+    made_at TEXT NOT NULL,    -- UTC, ISO 8601
+    missing TEXT,             -- why no plan was made, else NULL
+    payload TEXT              -- the plan as JSON (see payload()), NULL without a plan
+);
+"""
+
+
+def iso(t):
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc(text):
+    t = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
+
+
+def ro(path):
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+# --- inputs ------------------------------------------------------------------------------
+
+def check_reports(ha, start):
+    """Raise plan.Missing when an input in MAX_REPORT_AGE has not reported within its limit
+    before start: the grid holds a last value for hours, which must not pass as current."""
+    for entity, (name, limit) in MAX_REPORT_AGE.items():
+        row = ha.execute("SELECT max(coalesce(s.last_reported_ts, s.last_updated_ts)) FROM states s"
+                         " JOIN states_meta m ON s.metadata_id = m.metadata_id WHERE m.entity_id = ?"
+                         " AND s.last_updated_ts < ? AND s.state NOT IN ('unavailable', 'unknown')",
+                         (entity, start.timestamp())).fetchone()
+        if row[0] is None or start.timestamp() - row[0] > limit.total_seconds():
+            raise plan.Missing(f"{name}: no report since {iso(start - limit)}")
+
+
+def outdoor_hourly(archive, t0, t1):
+    """Outdoor temperature per UTC hour from t0 to t1: each hour's value in the latest
+    Open-Meteo forecast fetched before t1 that covers it (for past hours an analysis)."""
+    temps = {}
+    for fetched, body in archive.execute(
+            "SELECT fetched_at, body FROM fetch WHERE service = 'open-meteo' AND http_status = 200"
+            " AND fetched_at >= ? AND fetched_at < ? ORDER BY fetched_at",
+            (iso(t0 - dt.timedelta(days=4)), iso(t1))):
+        f = utc(fetched)
+        hourly = json.loads(body)["hourly"]
+        for t, v in zip(hourly["time"], hourly["temperature_2m"]):
+            h = utc(t)
+            if v is not None and t0 - dt.timedelta(hours=1) <= h < t1 and h <= f:
+                temps[h] = v
+    return temps
+
+
+def forecast(archive, collector, start, now):
+    """Outdoor temperature (°C) and PV (kWh) for the 48 hours from start, as issued before now
+    (the headroom forecast made in the hour of start: an earlier one does not cover all 48 h),
+    and the state of charge at start. Raises plan.Missing with the reason."""
+    row = archive.execute("SELECT fetched_at, body FROM fetch WHERE service = 'open-meteo' AND http_status = 200"
+                          " AND fetched_at < ? ORDER BY fetched_at DESC LIMIT 1", (iso(now),)).fetchone()
+    if row is None or now - utc(row[0]) > MAX_AGE["temperature forecast"]:
+        raise plan.Missing(f"temperature forecast: none since {iso(now - MAX_AGE['temperature forecast'])}")
+    hourly = json.loads(row[1])["hourly"]
+    temps = {utc(t): v for t, v in zip(hourly["time"], hourly["temperature_2m"]) if v is not None}
+    made = archive.execute("SELECT max(made_at) FROM headroom_forecast WHERE made_at < ?", (iso(now),)).fetchone()[0]
+    if made is None or utc(made) < start:
+        raise plan.Missing(f"headroom forecast (PV): none made since {iso(start)}")
+    pv, quarters = {}, {}
+    for step, kwh in archive.execute("SELECT step_start, pv_kwh FROM headroom_forecast WHERE made_at = ?", (made,)):
+        hour = utc(step).replace(minute=0, second=0)
+        pv[hour] = pv.get(hour, 0.0) + kwh
+        quarters[hour] = quarters.get(hour, 0) + 1
+    soc = collector.execute("SELECT value FROM state WHERE object = 'battery.soc' AND read_at <= ? AND read_at >= ?"
+                            " ORDER BY read_at DESC LIMIT 1",
+                            (iso(start), iso(start - MAX_AGE["state of charge"]))).fetchone()
+    if soc is None:
+        raise plan.Missing(f"state of charge: none between {iso(start - MAX_AGE['state of charge'])} and {iso(start)}")
+    hours = [start + dt.timedelta(hours=h) for h in range(plan.HOURS)]
+    outdoor = np.array([temps.get(h, np.nan) for h in hours])
+    pv_kwh = np.array([pv[h] if quarters.get(h) == 4 else np.nan for h in hours])  # a partial hour is missing
+    return outdoor, pv_kwh, float(soc[0])
+
+
+def record(ha, archive, start, wind):
+    """The house model's inputs on the 5-minute grid over the RECORD_DAYS before start, and the
+    thermometers' readings (dining room, upper corridor)."""
+    t1 = int(start.timestamp())
+    t0 = t1 - RECORD_DAYS * 86400
+    times, cols = extract_inputs.grid(ha, t0, t1)
+    t = np.array(times, float)
+    arr = lambda k: np.array([np.nan if v is None else v for v in cols[k]], float)
+    temps = outdoor_hourly(archive, dt.datetime.fromtimestamp(t0, UTC), start)
+    if len(temps) < 2 or max(temps) < start - dt.timedelta(hours=2):
+        raise plan.Missing(f"outdoor temperature: none for the hours since {iso(start - dt.timedelta(hours=2))}")
+    th = sorted(temps)
+    outdoor = np.interp(t, [h.timestamp() for h in th], [temps[h] for h in th])
+    col = {k: arr(k) for k in ("leaving_water", "tank", "proxy_w", "pv_w", "load_w")}
+    try:
+        d = inputs.derive(col, cols["heating"], outdoor, np.full(t.size, wind))
+    except ValueError:
+        raise plan.Missing("heat pump power, household load or leaving water: no reading in the last days")
+    d["t"] = t
+    return d, np.stack([arr("dining"), arr("corridor")], axis=1)
+
+
+# --- state estimate ------------------------------------------------------------------------
+
+def estimate(p, d, y, first):
+    """The house model's states from index first to the end of the record: the model on the
+    measured heat, each step pulled GAIN of the way towards the thermometers (design 3).
+    Returns the states after each step (the last is the state at the record's end)."""
+    heat = np.asarray(house.cop(p["ETA"], d["leaving_water"], d["outdoor"])) * d["space_heating"]
+    y_after = np.vstack([y[first + 1:], y[-1:]])  # the reading at the end of each step
+    seq = jnp.asarray(np.column_stack([d["outdoor"][first:], heat[first:], d["pv"][first:], d["household"][first:],
+                                       d["wind"][first:], y_after]))
+    y0 = np.where(np.isfinite(y[first]), y[first], 20.0)
+    x0 = jnp.array([y0[0] + 1.0, y0[0], y0[1] + 1.0, y0[1]])
+
+    def step(x, u):
+        to, q, pv, hh, wind, yd, yc = u
+        f = lambda z: house.derivative(p, z, to, q, pv, hh, wind)
+        k1 = f(x)
+        k2 = f(x + 0.5 * unit.STEP_H * k1)
+        k3 = f(x + 0.5 * unit.STEP_H * k2)
+        k4 = f(x + unit.STEP_H * k3)
+        x = x + unit.STEP_H / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        obs = house.observe(p, x)
+        x = x.at[1].add(jnp.where(jnp.isnan(yd), 0.0, GAIN * (yd - obs[0])))
+        x = x.at[3].add(jnp.where(jnp.isnan(yc), 0.0, GAIN * (yc - obs[1])))
+        return x, x
+
+    _, xs = jax.lax.scan(step, x0, seq)
+    return np.asarray(xs)
+
+
+def restart_carry(heating_on, xs, window_h):
+    """The restart limit's state at the record's end: (on, floor temperature at the last restart,
+    hours since it), as unit.simulate takes it."""
+    on = np.asarray(heating_on)
+    n = xs.shape[0]
+    tail = on[-n:]
+    ups = np.flatnonzero((tail[1:] > 0.5) & (tail[:-1] < 0.5)) + 1
+    if ups.size:
+        since = (n - ups[-1]) * unit.STEP_H
+        if since < window_h:
+            return float(on[-1]), float(house.floor_temperature(xs[ups[-1] - 1])), float(since)
+    return float(on[-1]), 0.0, 1e9
+
+
+# --- the plan ------------------------------------------------------------------------------
+
+class Shadow:
+    def __init__(self, cfg=None, figures=house.FIT_FIGURES):
+        self.cfg = cfg or costs.load()
+        self.p, self.k, self.wind = house.load_figures(figures)
+        self.planner = plan.Planner(self.p, self.k, self.cfg)
+
+    def make(self, ha, archive, collector, start, now):
+        """A plan for the 48 h from start, made at now, as the payload served and stored."""
+        outdoor, pv_kwh, soc = forecast(archive, collector, start, now)
+        check_reports(ha, start)
+        d, y = record(ha, archive, start, self.wind)
+        last_dining = np.flatnonzero(np.isfinite(y[:, 0]))
+        first = y.shape[0] - ESTIMATE_DAYS * 24 * unit.PER_HOUR
+        xs = estimate(self.p, d, y, first)
+        local_hour = np.array([dt.datetime.fromtimestamp(x, TZ).hour for x in d["t"]])
+        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
+        end = d["t"].size
+        other = np.clip(d["total_load"] - d["space_heating"], 0, None)
+        fc = plan.Forecast(start, outdoor, pv_kwh, plan.hour_profile(d["household"], local_hour, end, plan_hours),
+                           plan.hour_profile(other, local_hour, end, plan_hours), np.full(plan.HOURS, self.wind))
+        state = plan.State(xs[-1], plan.wear_history(d, end, self.cfg), soc,
+                           restart_carry(d["heating_on"], xs, self.planner.window))
+        regular_shift = np.array([unit.baseline_shift(h) for h in plan_hours])
+        pl = self.planner.make(fc, state, regular_shift)
+        _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular_shift[None])
+        obs = np.asarray(house.observe(self.p, xs[-1]))
+        return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
+                       {"dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
+                        "corridor_model_c": float(obs[1]),
+                        "corridor_measured_c": float(y[np.flatnonzero(np.isfinite(y[:, 1]))[-1], 1])
+                        if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0])
+
+    def target_hourly(self, fc, state, pl):
+        """The plan's leaving-water target per hour, with the restart limit (None while off)."""
+        drive = self.planner.drive(fc, pl["on"], pl["shift"])
+        _, _, _, tgt, _ = self.planner._run(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry), drive)
+        return [float(v) if on else None for v, on in zip(unit.hourly(np.asarray(tgt)), pl["on"])]
+
+
+def r2(v):
+    return None if v is None or not np.isfinite(v) else round(float(v), 2)
+
+
+STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_water_c", "regular_leaving_water_c",
+             "dining_c", "regular_dining_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh")
+
+
+def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0):
+    """The served and stored plan: 48 hourly steps, the cost of plan and regular operation."""
+    regular_lw = np.asarray(unit.target(fc.outdoor, regular_shift, cfg["limits"]))
+    steps = []
+    for h in range(plan.HOURS):
+        hour = start + dt.timedelta(hours=h)
+        steps.append({"start": iso(hour), "outdoor_c": r2(fc.outdoor[h]), "pv_kw": r2(fc.pv_kw[h]),
+                      "on": int(pl["on"][h]), "shift_k": r2(pl["shift"][h]), "regular_shift_k": r2(regular_shift[h]),
+                      "leaving_water_c": r2(planned_lw[h]), "regular_leaving_water_c": r2(regular_lw[h]),
+                      "dining_c": r2(pl["dining"][h]), "regular_dining_c": r2(reg["dining"][h]),
+                      "edge_c": r2(costs.edge(hour.astimezone(TZ), cfg)),
+                      "hp_kwh": r2(pl["hp_kwh"][h]), "regular_hp_kwh": r2(reg["hp_kwh"][h]),
+                      "import_kwh": r2(pl["import_kwh"][h]), "regular_import_kwh": r2(reg["import_kwh"][h])})
+    total = lambda r: {"cost_eur": {k: r2(v) for k, v in r["cost"].items()},
+                       "import_kwh": r2(r["import_kwh"].sum()), "feed_in_kwh": r2(r["feed_in_kwh"].sum()),
+                       "hp_kwh": r2(r["hp_kwh"].sum()), "below_edge_h": int(r["below_edge_h"]),
+                       "above_warm_h": int(r["above_warm_h"])}
+    return {"start": iso(start), "made_at": iso(now), "steps": steps,
+            "plan": total(pl) | {"restarts": unit.restarts(np.r_[on_before, pl["on"]]), "off_h": int(plan.HOURS - pl["on"].sum())},
+            "regular": total(reg), "estimate": {k: r2(v) for k, v in estimate_now.items()}}
+
+
+# --- record and endpoint -----------------------------------------------------------------------
+
+def connect(path):
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def store(conn, start, now, result=None, missing=None):
+    """One row per plan start; a row once written is never changed."""
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO plan VALUES (?, ?, ?, ?)",
+                     (iso(start), iso(now), missing, None if result is None else json.dumps(result)))
+
+
+def served(conn, now):
+    """The latest plan with the first hour of each plan of the last PAST_HOURS hours."""
+    row = conn.execute("SELECT start, made_at, missing, payload FROM plan ORDER BY start DESC LIMIT 1").fetchone()
+    if row is None:
+        return {"missing": "no plan made yet", "steps": [], "past": []}
+    start, made_at, missing, body = row
+    if now - utc(start) > dt.timedelta(hours=2):
+        return {"missing": f"no plan since {start}", "steps": [], "past": []}
+    out = json.loads(body) if body else {"start": start, "made_at": made_at, "missing": missing, "steps": []}
+    rows = dict(conn.execute("SELECT start, payload FROM plan WHERE start >= ? AND start <= ?",
+                             (iso(utc(start) - dt.timedelta(hours=PAST_HOURS)), start)))
+    past = []
+    for h in range(PAST_HOURS, -1, -1):  # an hour without a plan is a row of nulls: a gap in the charts
+        s = iso(utc(start) - dt.timedelta(hours=h))
+        past.append(json.loads(rows[s])["steps"][0] if rows.get(s) else {"start": s, **{k: None for k in STEP_KEYS}})
+    out["past"] = past
+    return out
+
+
+def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.split("?")[0] != "/room-heating-plan":
+                self.send_error(404)
+                return
+            try:
+                conn = ro(db_path)
+                try:
+                    body = json.dumps(served(conn, clock())).encode()
+                finally:
+                    conn.close()
+            except Exception as e:  # the sensor shows the reason instead of turning unavailable
+                body = json.dumps({"missing": f"the shadow record cannot be read: {type(e).__name__}: {e}",
+                                   "steps": [], "past": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def run_once(shadow, env, now):
+    start = now.replace(minute=0, second=0, microsecond=0)
+    conn = connect(env["EM_SHADOW_DB"])
+    try:
+        if conn.execute("SELECT 1 FROM plan WHERE start = ?", (iso(start),)).fetchone():
+            return
+        t = time.monotonic()
+        sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
+        try:
+            result = shadow.make(*sources, start, now)
+            store(conn, start, now, result=result)
+            s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
+            print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over 48 h,"
+                  f" regular {result['regular']['cost_eur']['total']:.2f} € ({s:+.2f}), {time.monotonic() - t:.0f} s",
+                  flush=True)
+        except plan.Missing as why:
+            store(conn, start, now, missing=str(why))
+            print(f"{iso(now)} no plan for {iso(start)}: {why}", flush=True)
+        except Exception as e:  # stored, so that the previous plan is not served as current
+            store(conn, start, now, missing=f"failed: {type(e).__name__}: {e}")
+            print(f"{iso(now)} no plan for {iso(start)}, failed:\n{traceback.format_exc()}", flush=True)
+        finally:
+            for s in sources:
+                s.close()
+    finally:
+        conn.close()
+
+
+def main():
+    env = {"EM_HA_DB": "/ha/home-assistant_v2.db", "EM_ARCHIVE_DB": "/forecasts/forecasts.sqlite",
+           "EM_COLLECTOR_DB": "/collector/collector.sqlite", "EM_SHADOW_DB": "/data/shadow.sqlite",
+           "EM_SHADOW_PORT": "8767"} | {k: v for k, v in os.environ.items() if k.startswith("EM_")}
+    connect(env["EM_SHADOW_DB"]).close()
+    server = ThreadingHTTPServer(("127.0.0.1", int(env["EM_SHADOW_PORT"])), make_handler(env["EM_SHADOW_DB"]))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"shadow: serving http://127.0.0.1:{env['EM_SHADOW_PORT']}/room-heating-plan", flush=True)
+    shadow = Shadow()
+    while True:
+        now = dt.datetime.now(UTC)
+        if now.minute >= RUN_AT_MIN:
+            try:  # a failure must not stop the hourly runs
+                run_once(shadow, env, now)
+            except Exception:
+                print(f"{iso(now)} failed:\n{traceback.format_exc()}", flush=True)
+        now = dt.datetime.now(UTC)
+        next_run = now.replace(minute=RUN_AT_MIN, second=0, microsecond=0)
+        if next_run <= now:
+            next_run += dt.timedelta(hours=1)
+        time.sleep((next_run - now).total_seconds())
+
+
+if __name__ == "__main__":
+    main()

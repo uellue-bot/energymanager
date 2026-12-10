@@ -1,0 +1,186 @@
+"""Tests for shadow/shadow.py (spec room-heating-shadow: a plan every hour, a missing input
+gives no plan (E2), every plan is kept, the last 24 hours (E16)). Small synthetic SQLite stores;
+skipped where the modelling stack (jax) is not installed, as in the repository's own test run."""
+
+import datetime as dt
+import importlib.util
+import json
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HAVE_JAX = importlib.util.find_spec("jax") is not None and importlib.util.find_spec("numpy") is not None
+
+if HAVE_JAX:
+    sys.path.insert(0, str(ROOT / "shadow"))
+    import numpy as np
+
+    import shadow  # puts tools/house_model and archive on the path
+
+    import house
+    import plan
+    import unit
+
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 12, 10, 6, 20, tzinfo=UTC)
+START = dt.datetime(2026, 12, 10, 6, tzinfo=UTC)
+
+
+def iso(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def archive(temps=True, headroom_age_h=0.3, quarters=4):
+    """A forecast archive with one Open-Meteo fetch and one headroom forecast."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE fetch (service TEXT, fetched_at TEXT, http_status INT, body TEXT)")
+    db.execute("CREATE TABLE headroom_forecast (made_at TEXT, step_start TEXT, pv_kwh REAL)")
+    hours = [START + dt.timedelta(hours=h) for h in range(-24, 60)]
+    if temps:
+        body = {"hourly": {"time": [h.strftime("%Y-%m-%dT%H:%M") for h in hours], "temperature_2m": [3.0] * len(hours)}}
+        db.execute("INSERT INTO fetch VALUES ('open-meteo', ?, 200, ?)", (iso(NOW - dt.timedelta(minutes=30)), json.dumps(body)))
+    made = iso(NOW - dt.timedelta(hours=headroom_age_h))
+    for h in range(48):
+        for q in range(quarters if h == 10 else 4):
+            step = START + dt.timedelta(hours=h, minutes=15 * q)
+            db.execute("INSERT INTO headroom_forecast VALUES (?, ?, 0.1)", (made, iso(step)))
+    return db
+
+
+def collector(soc_age_min=5):
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE state (read_at TEXT, object TEXT, value REAL)")
+    db.execute("INSERT INTO state VALUES (?, 'battery.soc', 0.4)", (iso(START - dt.timedelta(minutes=soc_age_min)),))
+    db.execute("INSERT INTO state VALUES (?, 'battery.soc', 0.9)", (iso(NOW),))  # after the start: not used
+    return db
+
+
+def recorder(ages_min):
+    """Home Assistant's recorder with one row per entity, reported ages_min[entity] before START."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE states_meta (metadata_id INT, entity_id TEXT)")
+    db.execute("CREATE TABLE states (metadata_id INT, state TEXT, last_updated_ts REAL, last_reported_ts REAL)")
+    for i, (entity, age) in enumerate(ages_min.items()):
+        db.execute("INSERT INTO states_meta VALUES (?, ?)", (i, entity))
+        t = START.timestamp() - 60 * age
+        db.execute("INSERT INTO states VALUES (?, '20.0', ?, NULL)", (i, t - 86400))  # changed a day ago,
+        db.execute("INSERT INTO states VALUES (?, '20.0', ?, ?)", (i, t - 86400, t))   # reported since
+    return db
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Inputs(unittest.TestCase):
+    def test_forecast_as_issued(self):
+        outdoor, pv, soc = shadow.forecast(archive(), collector(), START, NOW)
+        self.assertEqual((outdoor.size, pv.size), (plan.HOURS, plan.HOURS))
+        self.assertTrue(np.allclose(outdoor, 3.0))
+        self.assertAlmostEqual(pv[0], 0.4)
+        self.assertEqual(soc, 0.4)
+
+    def test_partial_pv_hour_is_missing(self):
+        _, pv, _ = shadow.forecast(archive(quarters=3), collector(), START, NOW)
+        self.assertTrue(np.isnan(pv[10]))
+        self.assertEqual(int(np.isnan(pv).sum()), 1)
+
+    def test_missing_inputs_are_named(self):  # E2: no plan on stale or invented values
+        cases = {"temperature forecast": (archive(temps=False), collector()),
+                 "headroom forecast": (archive(headroom_age_h=3), collector()),
+                 "state of charge": (archive(), collector(soc_age_min=50))}
+        for name, (a, c) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(plan.Missing, name):
+                shadow.forecast(a, c, START, NOW)
+
+    def test_stale_recorded_inputs_are_named(self):  # E2: a held last value is not a reading
+        fresh = {entity: 5 for entity in shadow.MAX_REPORT_AGE}
+        shadow.check_reports(recorder(fresh), START)
+        for entity, (name, limit) in shadow.MAX_REPORT_AGE.items():
+            with self.subTest(name), self.assertRaisesRegex(plan.Missing, name):
+                shadow.check_reports(recorder(fresh | {entity: limit.total_seconds() / 60 + 5}), START)
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Estimate(unittest.TestCase):
+    def test_follows_the_thermometers(self):
+        p, _, _ = house.load_figures()
+        n = 3 * 24 * unit.PER_HOUR
+        d = {"outdoor": np.full(n, 3.0), "leaving_water": np.full(n, 28.0), "space_heating": np.full(n, 0.6),
+             "pv": np.zeros(n), "household": np.full(n, 0.3), "wind": np.full(n, 2.0)}
+        y = np.tile([20.5, 19.5], (n, 1))
+        y[: n // 2] = np.nan  # no reading in the first half: the model runs free there
+        xs = shadow.estimate(p, d, y, 0)
+        obs = np.asarray(house.observe(p, xs[-1]))
+        self.assertTrue(np.allclose(obs, [20.5, 19.5], atol=0.1), obs)
+
+    def test_restart_within_the_window(self):
+        xs = np.tile([22.0, 19.0, 21.0, 18.0], (36, 1))
+        on = np.r_[np.zeros(30), np.ones(6)]
+        carry = shadow.restart_carry(on, xs, 2.0)
+        self.assertEqual(carry[0], 1.0)
+        self.assertAlmostEqual(carry[2], 0.5)
+        self.assertAlmostEqual(carry[1], float(house.floor_temperature(xs[29])))
+        self.assertEqual(shadow.restart_carry(np.ones(36), xs, 2.0), (1.0, 0.0, 1e9))
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Record(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript(shadow.SCHEMA)
+
+    def plan_at(self, start):
+        return {"start": iso(start), "steps": [{"start": iso(start + dt.timedelta(hours=h)), "shift_k": float(h)}
+                                               for h in range(plan.HOURS)]}
+
+    def test_a_row_is_never_changed(self):
+        shadow.store(self.conn, START, NOW, result=self.plan_at(START))
+        shadow.store(self.conn, START, NOW, missing="later attempt")
+        row = self.conn.execute("SELECT missing, payload FROM plan").fetchone()
+        self.assertIsNone(row[0])
+        self.assertIsNotNone(row[1])
+
+    def test_last_24_hours_first_steps(self):  # E16
+        for h in range(30, -1, -1):
+            s = START - dt.timedelta(hours=h)
+            if h == 5:
+                shadow.store(self.conn, s, s, missing="state of charge")
+            else:
+                shadow.store(self.conn, s, s, result=self.plan_at(s))
+        out = shadow.served(self.conn, NOW)
+        self.assertEqual(len(out["steps"]), plan.HOURS)
+        self.assertEqual(len(out["past"]), 25)  # the hours from -24 to 0
+        self.assertEqual(out["past"][0]["start"], iso(START - dt.timedelta(hours=24)))
+        gap = out["past"][24 - 5]  # the hour without a plan: nulls, a gap in the charts
+        self.assertEqual(gap["start"], iso(START - dt.timedelta(hours=5)))
+        self.assertTrue(all(gap[k] is None for k in shadow.STEP_KEYS))
+        self.assertTrue(all(s["shift_k"] == 0.0 for s in out["past"] if s is not gap))
+
+    def test_no_plan_shown_as_current_when_stale(self):  # E2
+        shadow.store(self.conn, START - dt.timedelta(hours=3), NOW, result=self.plan_at(START))
+        out = shadow.served(self.conn, NOW)
+        self.assertEqual(out["steps"], [])
+        self.assertIn("no plan since", out["missing"])
+
+    def test_missing_reason_served(self):
+        shadow.store(self.conn, START, NOW, missing="state of charge: none since x")
+        out = shadow.served(self.conn, NOW)
+        self.assertEqual(out["missing"], "state of charge: none since x")
+        self.assertEqual(out["steps"], [])
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Figures(unittest.TestCase):
+    def test_round_trip(self):
+        import tempfile
+        p, k, wind = house.load_figures()
+        self.assertEqual(p["ETA"], house.FIXED["ETA"])
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "f.toml"
+            house.write_figures(path, p, k, wind, "test")
+            q, k2, w2 = house.load_figures(path)
+        self.assertEqual(set(p), set(q))
+        for name in p:
+            self.assertAlmostEqual(p[name], q[name], delta=1e-5 * abs(p[name]))
+        self.assertAlmostEqual(k, k2, places=5)
+        self.assertAlmostEqual(wind, w2, places=2)

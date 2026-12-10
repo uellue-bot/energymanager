@@ -46,6 +46,7 @@ import numpy as np
 import optimistix as optx
 
 from house import FIXED, SHARE_L, UA_SHARE_BASEMENT, UA_SHARE_L, cop, derivative, observe  # noqa: F401 (report.py reads them here)
+from inputs import derive
 
 matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
@@ -72,55 +73,17 @@ PLACED = {"dining": dt.datetime(2026, 11, 29, 15, tzinfo=TZ), "corridor": dt.dat
 NOT_THE_ROOM = {"dining": [(dt.datetime(2026, 12, 5, 3, 0, tzinfo=TZ), dt.datetime(2026, 12, 5, 6, 15, tzinfo=TZ))]}
 
 
-def held_on(states):
-    """1.0 while room heating is switched on, 0.0 while off; a missing state holds the last."""
-    out, last = [], 1.0
-    for s in states:
-        last = {"heat": 1.0, "off": 0.0}.get(s, last)
-        out.append(last)
-    return np.array(out)
-
-
 def load(grid_path, weather_path):
     rows = list(csv.DictReader(open(grid_path)))
     num = lambda x: float(x) if x else np.nan
     ts = np.array([dt.datetime.fromisoformat(r["utc"]).replace(tzinfo=dt.timezone.utc).timestamp() for r in rows])
     col = {k: np.array([num(r[k]) for r in rows]) for k in
            ("dining", "corridor", "leaving_water", "tank", "proxy_w", "pv_w", "load_w")}
-    n = ts.size
-    # Tank heating: leaving water at 40 °C or more, or the tank warming by 1 K within 30 minutes.
-    # While the tank heats, no heat goes to the floor. The look-ahead (the tank's temperature
-    # arrives about every 30 minutes) can take up to 30 minutes of space heating before a tank
-    # cycle for tank heating; the daily totals still match the unit's counters (research note).
-    tank = np.zeros(n, bool)
-    for i in range(n):
-        ahead = col["tank"][i:i + 7]
-        ahead = ahead[~np.isnan(ahead)]
-        tank[i] = col["leaving_water"][i] >= 40 or bool(
-            ahead.size and not np.isnan(col["tank"][i]) and ahead.max() - col["tank"][i] >= 1)
     weather = list(csv.DictReader(open(weather_path)))
     wt = np.array([dt.datetime.fromisoformat(r["utc_hour"]).replace(tzinfo=dt.timezone.utc).timestamp()
                    for r in weather])
     hourly = lambda k: np.interp(ts, wt, np.array([float(r[k]) for r in weather]))
-    def bridged(x):
-        """Interpolated across missing steps: a gap in the inverter's record is not "heating off"."""
-        ok = ~np.isnan(x)
-        return np.interp(np.arange(n), np.flatnonzero(ok), x[ok])
-
-    proxy, load = bridged(col["proxy_w"]), bridged(col["load_w"])
-    inputs = {
-        "outdoor": hourly("temperature_2m"),
-        "space_heating": np.where(tank, 0.0, np.clip(proxy, 0, None)) / 1000,
-        # PV is missing at night (no row while it stays at 0), so missing means 0 here
-        "pv": np.clip(np.nan_to_num(col["pv_w"]), 0, None) / 1000,
-        "household": np.clip(load - proxy, 0, None) / 1000,
-        "wind": hourly("wind_speed_10m_ms"),
-        "leaving_water": bridged(col["leaving_water"]),
-        # for unit.py: tank heating, and room heating switched on (last known state held)
-        "tank": tank.astype(float),
-        "heating_on": held_on([r["heating"] for r in rows]),
-        "total_load": np.clip(load, 0, None) / 1000,  # for replay.py's battery: all the house draws
-    }
+    inputs = derive(col, [r["heating"] for r in rows], hourly("temperature_2m"), hourly("wind_speed_10m_ms"))
     for name in ("dining", "corridor"):
         col[name][ts < PLACED[name].timestamp()] = np.nan
         for a, b in NOT_THE_ROOM.get(name, []):
