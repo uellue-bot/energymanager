@@ -153,7 +153,8 @@ class Record(unittest.TestCase):
         self.assertEqual(out["past"][0]["start"], iso(START - dt.timedelta(hours=24)))
         gap = out["past"][24 - 5]  # the hour without a plan: nulls, a gap in the charts
         self.assertEqual(gap["start"], iso(START - dt.timedelta(hours=5)))
-        self.assertTrue(all(gap[k] is None for k in shadow.STEP_KEYS))
+        self.assertTrue(all(gap[k] is None for k in shadow.STEP_KEYS if k != "edge_c"))
+        self.assertEqual(gap["edge_c"], 17.2)  # 02:00 local, night: the edge also where no plan was made
         self.assertTrue(all(s["shift_k"] == 0.0 for s in out["past"] if s is not gap))
 
     def test_no_plan_shown_as_current_when_stale(self):  # E2

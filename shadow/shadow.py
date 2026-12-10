@@ -205,11 +205,17 @@ def restart_carry(heating_on, xs, window_h):
 
 # --- the plan ------------------------------------------------------------------------------
 
+def config(cfg=None):
+    """The cost figures with the shadow run's comfort edge: the plan starts at the thermometers'
+    values, so the edge is on their scale (shadow_edge_c in plan_costs.toml)."""
+    cfg = cfg or costs.load()
+    cfg["comfort"]["edge_c"] = cfg["comfort"].get("shadow_edge_c", cfg["comfort"]["edge_c"])
+    return cfg
+
+
 class Shadow:
     def __init__(self, cfg=None, figures=house.FIT_FIGURES):
-        self.cfg = cfg or costs.load()
-        # the plan starts at the thermometers' values: the edge on their scale (plan_costs.toml)
-        self.cfg["comfort"]["edge_c"] = self.cfg["comfort"].get("shadow_edge_c", self.cfg["comfort"]["edge_c"])
+        self.cfg = config(cfg)
         self.p, self.k, self.wind = house.load_figures(figures)
         self.planner = plan.Planner(self.p, self.k, self.cfg)
 
@@ -302,10 +308,12 @@ def served(conn, now):
     out = json.loads(body) if body else {"start": start, "made_at": made_at, "missing": missing, "steps": []}
     rows = dict(conn.execute("SELECT start, payload FROM plan WHERE start >= ? AND start <= ?",
                              (iso(utc(start) - dt.timedelta(hours=PAST_HOURS)), start)))
-    past = []
-    for h in range(PAST_HOURS, -1, -1):  # an hour without a plan is a row of nulls: a gap in the charts
-        s = iso(utc(start) - dt.timedelta(hours=h))
-        past.append(json.loads(rows[s])["steps"][0] if rows.get(s) else {"start": s, **{k: None for k in STEP_KEYS}})
+    past, cfg = [], config()
+    for h in range(PAST_HOURS, -1, -1):  # an hour without a plan: nulls, a gap in the charts,
+        hour = utc(start) - dt.timedelta(hours=h)  # but the comfort edge, which needs no plan
+        s = iso(hour)
+        past.append(json.loads(rows[s])["steps"][0] if rows.get(s) else
+                    {"start": s, **{k: None for k in STEP_KEYS}, "edge_c": costs.edge(hour.astimezone(TZ), cfg)})
     out["past"] = past
     return out
 
