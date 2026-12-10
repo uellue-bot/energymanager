@@ -421,10 +421,16 @@ views:
             yaxis:
               - id: temp
                 decimals: 0
+                apex_config:
+                  title:
+                    text: Outdoor °C
               - id: kw
                 opposite: true
                 min: 0
                 decimals: 1
+                apex_config:
+                  title:
+                    text: PV kW
             apex_config:
               legend:
                 show: true
@@ -484,7 +490,7 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
-              title: Leaving water (°C); bars = plan minus regular (K), red warmer, blue cooler, grey off
+              title: Leaving water, plan against regular
             graph_span: 72h
             span:
               start: hour
@@ -498,11 +504,17 @@ views:
                 min: 20
                 max: 40
                 decimals: 0
+                apex_config:
+                  title:
+                    text: Leaving water °C
               - id: shift
                 opposite: true
                 min: -8
                 max: 8
                 decimals: 0
+                apex_config:
+                  title:
+                    text: Plan − regular, K
               # not "off": YAML reads that as false, and the card rejects the chart
               - id: heating_off
                 show: false
@@ -515,8 +527,9 @@ views:
               - entity: sensor.room_heating_plan
                 name: Room heating off (plan)
                 yaxis_id: heating_off
-                color: "#9e9e9e"
-                opacity: 0.3
+                # brown, not grey: grey is the regular operation (PR 35)
+                color: "#8d6e63"
+                opacity: 0.35
                 type: column
                 show:
                   legend_value: false
@@ -601,6 +614,9 @@ views:
               label: now
             yaxis:
               - decimals: 1
+                apex_config:
+                  title:
+                    text: Dining room °C
             apex_config:
               legend:
                 show: true
