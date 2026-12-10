@@ -397,6 +397,7 @@ EFFICIENCY_QUICK_RETRIES = 3            # retried after RETRY (5 minutes) this o
 EFFICIENCY_RETRY = dt.timedelta(hours=1)  # then hourly
 _efficiency_tried = None  # the time of the last attempt
 _efficiency_failures = 0  # attempts in a row without a result
+_service_started = dt.datetime.now(UTC)
 
 
 def load_efficiency():
@@ -411,14 +412,18 @@ def load_efficiency():
 
 
 def efficiency_once(shadow, env, now):
-    """Compute the heat pump's efficiency for the days before today, once per local day; a
+    """Compute the heat pump's efficiency for the days before today, once per local day and
+    once after each start of the service; a
     failure is retried after 5 minutes (Home Assistant restarting with a deploy), from the
     fourth failure in a row on only hourly. Returns whether it is done for today."""
     global _efficiency_tried, _efficiency_failures
     path = Path(env["EM_SHADOW_DB"]).with_name(EFFICIENCY_FILE)
     today = now.astimezone(TZ).date()
-    if path.exists() and dt.datetime.fromtimestamp(path.stat().st_mtime, TZ).date() == today:
-        return True
+    if path.exists():
+        written = dt.datetime.fromtimestamp(path.stat().st_mtime, TZ)
+        # today's, and by this run of the service: a deploy brings its result at once
+        if written.date() == today and written >= _service_started:
+            return True
     wait = RETRY if _efficiency_failures < EFFICIENCY_QUICK_RETRIES else EFFICIENCY_RETRY
     if _efficiency_tried and now - _efficiency_tried < wait:
         return False

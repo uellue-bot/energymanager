@@ -362,10 +362,10 @@ Create the service's folder, writable by the container's user (uid 1000): `mkdir
 
 The view "Heat pump efficiency" shows how efficiently the heat pump heats the rooms, and what a compressor start costs. The shadow service computes it once a day for the last three weeks.
 
-- **COP per day over outdoor temperature:** the heat for space heating from the unit's panel over the electricity measured by the phase powers, one point per day, coloured by the day's cycling starts. Next to it the panel's own COP, the data book's COP at full load and at part load, and the model's COP (ETA × Carnot), at the period's mean leaving water.
+- **COP per day over outdoor temperature:** the heat for space heating from the unit's panel over the electricity measured by the phase powers, one point per day, coloured by the day's cycling starts. Next to it the panel's own COP, the data book's COP at full load (−7 to 7 °C) and at part load (−7 to 12 °C; the data book has no points outside), and the model's COP (ETA × Carnot), at the period's mean leaving water.
 - **COP after a start of room heating,** relative to steady running, by minutes since the start; the summary line gives the extra electricity per start.
 - **Compressor starts per day,** by cause: cycling (room heating on its own), the first start after room heating was switched back on, for tank heating, and while room heating was off without tank heating. A start follows at least 20 minutes off; shorter dips are defrosts.
-- **Run lengths** per start.
+- **Run lengths:** one point per run of the compressor, at its start, with its length on a log scale and coloured by the cause of its start. An open circle is a run that began before the period or was still going at its end. Cycling would show as many short runs. Switching between room and tank heating does not stop the compressor and is no start.
 
 The heat comes only from the panel: daily figures for space heating, read from photos of its week chart into `<EM_DATA_DIR>/unit/unit-panel-figures.csv` (rows with `resolution` = `day`; rows noted "partial" are left out). Photograph it at least weekly, since the chart keeps only this week and last.
 

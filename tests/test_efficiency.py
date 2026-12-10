@@ -27,6 +27,9 @@ class Efficiency(unittest.TestCase):
         self.assertAlmostEqual(float(efficiency.data_book(efficiency.PART_LOAD_35, 2.0, 35.0)), 4.35)
         # cooler leaving water: higher COP, by the Carnot ratio
         self.assertGreater(float(efficiency.data_book(efficiency.FULL_LOAD_35, 7.0, 28.0)), 4.87)
+        # no full-load point above 7 °C: no value, not the 7 °C one held
+        self.assertIsNone(efficiency.nullable(efficiency.data_book(efficiency.FULL_LOAD_35, 10.0, 30.0)))
+        self.assertIsNotNone(efficiency.nullable(efficiency.data_book(efficiency.PART_LOAD_35, 10.0, 30.0)))
 
     def test_panel_days_skip_partial_and_months(self):
         rows = ("resolution\tperiod_start\tperiod_end\theating_produced_kwh\theating_consumed_kwh\tnote\n"
@@ -78,6 +81,30 @@ class Efficiency(unittest.TestCase):
                     attempts.append(minutes)
         self.assertEqual(attempts, [0, 5, 10, 70])
         shadow._efficiency_tried, shadow._efficiency_failures = None, 0
+
+    def test_recomputed_after_a_start_of_the_service(self):
+        import datetime as dt
+        import os
+        import shadow
+        shadow._efficiency_tried, shadow._efficiency_failures = None, 0
+        now = dt.datetime.now(dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_SHADOW_DB": f"{d}/shadow.sqlite", "EM_HA_DB": f"{d}/missing.db",
+                   "EM_ARCHIVE_DB": f"{d}/missing.db"}
+            old = Path(d) / shadow.EFFICIENCY_FILE
+            old.write_text("{}")
+            started = shadow._service_started
+            try:
+                earlier = (shadow._service_started - dt.timedelta(minutes=1)).timestamp()
+                os.utime(old, (earlier, earlier))  # written today, before this run of the service
+                if dt.datetime.fromtimestamp(earlier, shadow.TZ).date() == now.astimezone(shadow.TZ).date():
+                    with self.assertRaises(Exception):  # so it computes again (and fails here)
+                        shadow.efficiency_once(None, env, now)
+                shadow._service_started = now - dt.timedelta(hours=2)
+                self.assertTrue(shadow.efficiency_once(None, env, now))  # written by this run: done
+            finally:
+                shadow._service_started = started
+                shadow._efficiency_tried, shadow._efficiency_failures = None, 0
 
     def test_imported_by_the_service_run_as_a_script(self):
         # the container runs `python3 -I shadow.py`: shadow is __main__, its folder not on the path

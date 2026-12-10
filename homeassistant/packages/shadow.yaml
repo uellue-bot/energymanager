@@ -43,5 +43,5 @@ rest:
           - min_starts_for_cost
           - cost_per_start_kwh
           - cost_per_start_eur
-          - run_minutes
+          - runs
           - curves
