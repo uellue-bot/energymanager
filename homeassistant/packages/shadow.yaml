@@ -23,3 +23,25 @@ rest:
           - plan
           - regular
           - estimate
+
+  # The heat pump's efficiency (change heat-pump-efficiency): daily COP measured against the
+  # data book and the model, compressor starts and what one costs. State = the number of
+  # days; computed once a day.
+  - resource: http://127.0.0.1:8767/heat-pump-efficiency
+    scan_interval: 3600
+    sensor:
+      - name: Heat pump efficiency
+        unique_id: energymanager_heat_pump_efficiency
+        value_template: "{{ value_json.days | length }}"
+        json_attributes:
+          - made_at
+          - missing
+          - days
+          - after_start
+          - steady_ratio
+          - room_starts
+          - min_starts_for_cost
+          - cost_per_start_kwh
+          - cost_per_start_eur
+          - run_minutes
+          - curves

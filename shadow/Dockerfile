@@ -9,7 +9,7 @@ COPY tools/house_model/costs.py tools/house_model/extract_inputs.py tools/house_
      tools/house_model/inputs.py tools/house_model/plan.py tools/house_model/unit.py \
      tools/house_model/plan_costs.toml tools/house_model/house_fit.toml /app/tools/house_model/
 COPY archive/forecast_archive.py archive/headroom.py /app/archive/
-COPY shadow/shadow.py /app/shadow/
+COPY shadow/shadow.py shadow/efficiency.py /app/shadow/
 USER planner
 ENV PYTHONUNBUFFERED=1 JAX_PLATFORMS=cpu
 CMD ["python3", "-I", "/app/shadow/shadow.py"]

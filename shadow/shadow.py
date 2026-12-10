@@ -321,7 +321,16 @@ def served(conn, now):
 def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.split("?")[0] != "/room-heating-plan":
+            path = self.path.split("?")[0]
+            if path == "/heat-pump-efficiency":
+                try:
+                    with open(Path(db_path).with_name(EFFICIENCY_FILE), "rb") as f:
+                        body = f.read()
+                except OSError:
+                    body = json.dumps({"missing": "not computed yet", "days": []}).encode()
+                self.reply(body)
+                return
+            if path != "/room-heating-plan":
                 self.send_error(404)
                 return
             try:
@@ -333,6 +342,9 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
             except Exception as e:  # the sensor shows the reason instead of turning unavailable
                 body = json.dumps({"missing": f"the shadow record cannot be read: {type(e).__name__}: {e}",
                                    "steps": [], "past": []}).encode()
+            self.reply(body)
+
+        def reply(self, body):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -380,6 +392,46 @@ def run_once(shadow, env, now):
         conn.close()
 
 
+EFFICIENCY_FILE = "efficiency.json"
+_efficiency_tried = None  # the local day of the last attempt
+
+
+def load_efficiency():
+    """Import efficiency.py, which imports this module. Run as a script under -I, this module
+    is __main__ and its folder is not on the path."""
+    sys.modules.setdefault("shadow", sys.modules[__name__])
+    folder = str(Path(__file__).resolve().parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import efficiency
+    return efficiency
+
+
+def efficiency_once(shadow, env, now):
+    """Compute the heat pump's efficiency for the days before today, once per local day; a
+    failure is not retried before the next day."""
+    global _efficiency_tried
+    path = Path(env["EM_SHADOW_DB"]).with_name(EFFICIENCY_FILE)
+    today = now.astimezone(TZ).date()
+    if _efficiency_tried == today or (
+            path.exists() and dt.datetime.fromtimestamp(path.stat().st_mtime, TZ).date() == today):
+        return
+    _efficiency_tried = today
+    efficiency = load_efficiency()
+    sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB")]
+    try:
+        t = time.monotonic()
+        result = efficiency.compute(*sources, env.get("EM_UNIT_FIGURES"), now, shadow.p, shadow.k, shadow.wind)
+    finally:
+        for s in sources:
+            s.close()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result))
+    tmp.replace(path)
+    print(f"{iso(now)} efficiency: {len(result['days'])} days, {result['room_starts']} starts of room heating,"
+          f" {time.monotonic() - t:.0f} s", flush=True)
+
+
 def main():
     env = {"EM_HA_DB": "/ha/home-assistant_v2.db", "EM_ARCHIVE_DB": "/forecasts/forecasts.sqlite",
            "EM_COLLECTOR_DB": "/collector/collector.sqlite", "EM_SHADOW_DB": "/data/shadow.sqlite",
@@ -403,7 +455,12 @@ def main():
             next_run += dt.timedelta(hours=1)
         if not settled:
             next_run = min(next_run, now + RETRY)
-        time.sleep((next_run - now).total_seconds())
+        try:  # once a day, after the hour's plan (change heat-pump-efficiency)
+            efficiency_once(shadow, env, now)
+        except Exception:
+            print(f"{iso(now)} efficiency failed:\n{traceback.format_exc()}", flush=True)
+        now = dt.datetime.now(UTC)
+        time.sleep(max(0.0, (next_run - now).total_seconds()))
 
 
 if __name__ == "__main__":

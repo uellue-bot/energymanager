@@ -358,6 +358,22 @@ The service reads Home Assistant's recorder, the forecast archive and the collec
 
 Create the service's folder, writable by the container's user (uid 1000): `mkdir -p "<EM_DATA_DIR>/shadow"`, then `sudo chown 1000:1000 "<EM_DATA_DIR>/shadow"` if your user has another uid. `tools/deploy.sh` builds and starts it with the rest of the stack; the image is about 1 GB (jax). Check: `docker compose logs shadow` shows one line per hour, e.g. `plan for 2026-12-10T06:00:00Z: 10.43 € over 48 h, regular 10.81 € (-0.38), 3 s`.
 
+## Heat pump efficiency
+
+The view "Heat pump efficiency" shows how efficiently the heat pump heats the rooms, and what a compressor start costs. The shadow service computes it once a day for the last three weeks.
+
+- **COP per day over outdoor temperature:** the heat for space heating from the unit's panel over the electricity measured by the phase powers, one point per day, coloured by the day's cycling starts. Next to it the panel's own COP, the data book's COP at full load and at part load, and the model's COP (ETA × Carnot), at the period's mean leaving water.
+- **COP after a start of room heating,** relative to steady running, by minutes since the start; the summary line gives the extra electricity per start.
+- **Compressor starts per day,** by cause: cycling (room heating on its own), the first start after room heating was switched back on, for tank heating, and while room heating was off without tank heating. A start follows at least 20 minutes off; shorter dips are defrosts.
+- **Run lengths** per start.
+
+The heat comes only from the panel: daily figures for space heating, read from photos of its week chart into `<EM_DATA_DIR>/unit/unit-panel-figures.csv` (rows with `resolution` = `day`; rows noted "partial" are left out). Photograph it at least weekly, since the chart keeps only this week and last.
+
+How far to trust it:
+- **Data book:** the points are at 35 °C leaving water and are moved to the actual one by the ratio of Carnot COPs. The part-load points are for another indoor unit of the same outdoor unit, and Daikin declares no loss from cycling there (`design/research/heat-pump-model.md`).
+- **After a start,** the heat is estimated by the house model, K × (leaving water − floor). Heat that first warms the water in the pipes is not counted, so the cost per start is an upper estimate. With few starts it has wide error bars.
+- **The model's COP** uses a provisional ETA until the re-test from 2026-12-19.
+
 ## Comfort votes
 
 How warm the house feels does not follow the room temperature alone: with floor heating, the warm floor counts too, and after a change of weather the walls lag behind. To find out how, the overview's second card asks "How warm does the house feel?" with five buttons: cool (−2), slightly cool (−1), neutral (0), slightly warm (+1), warm (+2), the middle of the thermal sensation scale used in comfort research (ASHRAE 55, ISO 10551).

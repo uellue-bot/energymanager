@@ -65,6 +65,7 @@ services:
       EM_ARCHIVE_DB: /forecasts/forecasts.sqlite
       EM_COLLECTOR_DB: /collector/collector.sqlite
       EM_SHADOW_DB: /data/shadow.sqlite
+      EM_UNIT_FIGURES: /unit/unit-panel-figures.csv
       EM_SHADOW_PORT: ${EM_SHADOW_PORT:-8767}
       TZ: Europe/Berlin
     volumes:
@@ -74,6 +75,8 @@ services:
       - ${EM_DATA_DIR:?set in .env}/homeassistant:/ha:ro
       - ${EM_DATA_DIR:?set in .env}/forecasts:/forecasts:ro
       - ${EM_DATA_DIR:?set in .env}/collector:/collector:ro
+      # The unit's panel figures (README, "Heat pump efficiency").
+      - ${EM_DATA_DIR:?set in .env}/unit:/unit:ro
 
   collector:
     build: ./collector

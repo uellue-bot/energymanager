@@ -1,0 +1,74 @@
+"""Tests for shadow/efficiency.py (change heat-pump-efficiency: daily COP against the data book,
+starts by cause, run lengths (E19)). Skipped where the modelling stack (jax) is not installed,
+as in the repository's own test run."""
+
+import importlib.util
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HAVE_JAX = importlib.util.find_spec("jax") is not None and importlib.util.find_spec("numpy") is not None
+
+if HAVE_JAX:
+    sys.path.insert(0, str(ROOT / "shadow"))
+    import numpy as np
+
+    import efficiency
+    import unit
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Efficiency(unittest.TestCase):
+    def test_data_book_at_35_is_the_data_book(self):
+        self.assertAlmostEqual(float(efficiency.data_book(efficiency.FULL_LOAD_35, 7.0, 35.0)), 4.87)
+        self.assertAlmostEqual(float(efficiency.data_book(efficiency.PART_LOAD_35, 2.0, 35.0)), 4.35)
+        # cooler leaving water: higher COP, by the Carnot ratio
+        self.assertGreater(float(efficiency.data_book(efficiency.FULL_LOAD_35, 7.0, 28.0)), 4.87)
+
+    def test_panel_days_skip_partial_and_months(self):
+        rows = ("resolution\tperiod_start\tperiod_end\theating_produced_kwh\theating_consumed_kwh\tnote\n"
+                "day\t2026-12-08\t2026-12-09\t76\t19\t\n"
+                "day\t2026-12-09\t2026-12-10\t18\t6\tpartial, photos taken in the evening\n"
+                "month\t2026-11-01\t2026-12-01\t1737\t498\t\n")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "panel.tsv"
+            path.write_text(rows)
+            self.assertEqual(efficiency.panel_days(str(path)), {date(2026, 12, 8): (76.0, 19.0)})
+        self.assertEqual(efficiency.panel_days(None), {})
+
+    def test_runs_bridge_defrost_dips(self):
+        p = np.r_[np.zeros(5), np.ones(10), np.zeros(2), np.ones(5), np.zeros(unit.MIN_PAUSE_STEPS), np.ones(3)]
+        self.assertEqual(efficiency.runs(p), [(5, 22), (22 + unit.MIN_PAUSE_STEPS, 25 + unit.MIN_PAUSE_STEPS)])
+
+    def test_cause_of_a_start(self):  # E19: starts by cause
+        n = 60
+        d = {"heating_on": np.ones(n), "tank": np.zeros(n)}
+        self.assertEqual(efficiency.cause(50, 30, d), "cycling")
+        d["heating_on"][40] = 0  # switched off and on again since the last run
+        self.assertEqual(efficiency.cause(50, 30, d), "after_off")
+        self.assertEqual(efficiency.cause(50, 45, d), "cycling")  # a later start
+        d["tank"][50] = 1
+        self.assertEqual(efficiency.cause(50, 30, d), "tank")  # tank heating while room heating is off
+        d["tank"][50] = 0
+        d["heating_on"][45:] = 0
+        self.assertEqual(efficiency.cause(50, 30, d), "while_off")
+        d["heating_on"][53:] = 1  # reported on 15 minutes after the start (seen on the host)
+        self.assertEqual(efficiency.cause(50, 30, d), "after_off")
+        d["heating_on"][45:] = 0
+        d["tank"][51] = 1  # tank heating reported 5 minutes after the start
+        self.assertEqual(efficiency.cause(50, 30, d), "tank")
+
+    def test_imported_by_the_service_run_as_a_script(self):
+        # the container runs `python3 -I shadow.py`: shadow is __main__, its folder not on the path
+        import subprocess
+        script = ("import sys, importlib.util;"
+                  # loaded under another name than shadow, as __main__ is, without running main()
+                  f"spec = importlib.util.spec_from_file_location('service', {str(ROOT / 'shadow' / 'shadow.py')!r});"
+                  "m = importlib.util.module_from_spec(spec); sys.modules['service'] = m;"
+                  "spec.loader.exec_module(m); e = m.load_efficiency();"
+                  "assert e.shadow is m, 'shadow loaded twice'; print('ok')")
+        out = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "ok", out.stderr[-2000:])
