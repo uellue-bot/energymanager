@@ -162,6 +162,23 @@ class Record(unittest.TestCase):
         self.assertEqual(out["steps"], [])
         self.assertIn("no plan since", out["missing"])
 
+    def test_failure_retried_then_stored(self):  # e.g. Home Assistant restarting
+        import tempfile
+
+        class Failing:
+            def make(self, *args):
+                raise RuntimeError("store busy")
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            self.assertFalse(shadow.run_once(Failing(), env, START.replace(minute=20)))
+            conn = sqlite3.connect(env["EM_SHADOW_DB"])
+            self.assertIsNone(conn.execute("SELECT 1 FROM plan").fetchone())
+            self.assertTrue(shadow.run_once(Failing(), env, START.replace(minute=50)))
+            self.assertIn("failed", conn.execute("SELECT missing FROM plan").fetchone()[0])
+            conn.close()
+
     def test_missing_reason_served(self):
         shadow.store(self.conn, START, NOW, missing="state of charge: none since x")
         out = shadow.served(self.conn, NOW)
