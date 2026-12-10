@@ -17,6 +17,12 @@ rent_eur_per_month = 1500.0
 # 0.4 K below the thermometer, so this is about 19.2 °C there, close to where the
 # principal's "slightly cool" votes begin (19.0 °C, 35 votes, 2026-11-28 to 12-08).
 edge_c = 18.8
+# The shadow run (shadow/shadow.py) starts each plan at the thermometers' values, so its
+# edge is on the thermometer's scale: the calibrated 18.8 °C read about 19.2 °C there. At
+# 18.8 °C the shadow plan saved mostly by keeping the house 0.3 K cooler than the regular
+# operation; at 19.2 °C it keeps the regular level and saves by reshaping the leaving water
+# (principal, 2026-12-10: optimize through more freedom, not a lower working point).
+shadow_edge_c = 19.2
 # At night the edge is lower; this widens the band, the too-warm threshold stays.
 night_start = "21:30"
 night_end = "05:30"

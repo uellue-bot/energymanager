@@ -56,15 +56,22 @@ class Plan(unittest.TestCase):
         self.assertLessEqual(tgt[restart:restart + 2 * unit.PER_HOUR].max(), floor + 10.0 + 0.05)
         self.assertEqual(tgt[-1], 37.0)
 
-    def test_plan_has_48_hours_five_terms_and_keeps_the_limits(self):
+    def test_plan_has_48_hours_six_terms_and_keeps_the_limits(self):
         pl = plan.Planner(P, K, CFG).make(forecast(), STATE, np.zeros(plan.HOURS))
         self.assertEqual(len(pl["on"]), plan.HOURS)
         self.assertEqual(len(pl["dining"]), plan.HOURS)
         terms = {k: v for k, v in pl["cost"].items() if k != "total"}
-        self.assertEqual(set(terms), {"energy", "comfort", "too_warm", "floor_wear", "stored_heat"})
+        self.assertEqual(set(terms), {"energy", "comfort", "too_warm", "floor_wear", "stored_heat", "battery_end"})
         self.assertAlmostEqual(sum(terms.values()), pl["cost"]["total"])
         lw = pl["leaving_water"][np.isfinite(pl["leaving_water"])]
         self.assertTrue((lw >= 25.0 - 1e-9).all() and (lw <= 37.0 + 1e-9).all())
+
+    def test_battery_left_emptier_costs_its_import(self):  # principal, 2026-12-10
+        planner = plan.Planner(P, K, CFG)
+        price = CFG["energy"]["import_eur_per_kwh"]
+        self.assertAlmostEqual(planner.battery_end_cost(0.6, 0.4),
+                               0.2 * plan.headroom.BATTERY_KWH * plan.headroom.ETA * price)
+        self.assertAlmostEqual(planner.battery_end_cost(0.4, 0.6), -planner.battery_end_cost(0.6, 0.4))
 
     def test_battery_feeds_in_only_what_it_cannot_store(self):
         imp, feed, soc = plan.battery(np.array([3.0, 0.0]), np.array([0.5, 0.5]), 0.97)

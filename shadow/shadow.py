@@ -205,6 +205,8 @@ def restart_carry(heating_on, xs, window_h):
 class Shadow:
     def __init__(self, cfg=None, figures=house.FIT_FIGURES):
         self.cfg = cfg or costs.load()
+        # the plan starts at the thermometers' values: the edge on their scale (plan_costs.toml)
+        self.cfg["comfort"]["edge_c"] = self.cfg["comfort"].get("shadow_edge_c", self.cfg["comfort"]["edge_c"])
         self.p, self.k, self.wind = house.load_figures(figures)
         self.planner = plan.Planner(self.p, self.k, self.cfg)
 
