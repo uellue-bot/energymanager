@@ -337,7 +337,7 @@ The dashboard's view "Room heating plan" shows, every hour, what an optimizer wo
 
 The view has a line with the expected cost and saving, then three charts, each 24 h back and 48 h ahead:
 
-1. **Inputs:** the outdoor temperature and the PV forecast the plan was made on, and the PV measured.
+1. **Inputs:** the outdoor temperature and the PV forecast the plan was made on, and both measured: PV by the inverter, the outdoor temperature by the heat pump's own sensor, which reads about 0.6 K warmer than Open-Meteo's on average.
 2. **Leaving water:** the regular leaving water (grey), the plan's target (purple), and bars for the difference: red where the plan runs warmer, blue where cooler, grey where it would switch room heating off. Behind "now", each hour shows the first hour of the plan made then, and the measured leaving water (black), which also shows the tank heating's peaks.
 3. **Dining room:** the house model's value for the dining room thermometer under the plan and under the regular operation, the comfort edge (2 K lower at night), and the thermometer.
 
