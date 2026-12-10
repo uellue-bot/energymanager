@@ -1,0 +1,13 @@
+## 1. Computation
+
+- [x] 1.1 Daily COP, references, starts by cause, run lengths, COP after a start (`shadow/efficiency.py`). Verify: tests (data book at 35 °C, panel rows, defrost dips, causes); a run on a copy of the host's data (8 days with a COP of 4.1–5.1; 2 starts of room heating, so no cost per start).
+- [ ] 1.2 Once a day in the shadow service, served at `/heat-pump-efficiency`. Verify: on the host, the log line and the endpoint.
+
+## 2. View
+
+- [ ] 2.1 REST sensor, recorder exclusion, view "Heat pump efficiency" (E19). Verify: YAML parses; the view on the host, a screenshot by the principal.
+- [x] 2.2 README section. Verify: reread as a newcomer.
+
+## 3. Hallway test (deferred)
+
+- [ ] 3.1 Deferred by the principal on 2026-11-28 until beyond a one-off research deployment.

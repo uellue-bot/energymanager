@@ -670,6 +670,155 @@ views:
                   func: avg
                   duration: 15min
 
+  # The heat pump's efficiency (change heat-pump-efficiency; S2, E19): daily COP
+  # measured against the data book and the model, and what a compressor start costs.
+  - title: Heat pump efficiency
+    path: heat-pump-efficiency
+    panel: true
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: markdown
+            content: |-
+              {% set s = 'sensor.heat_pump_efficiency' %}
+              {% if state_attr(s, 'missing') %}**Not available:** {{ state_attr(s, 'missing') }}
+              {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}. Compressor starts for room heating: {{ state_attr(s, 'room_starts') }}{% if state_attr(s, 'cost_per_start_kwh') is not none %}; estimated extra electricity per start {{ state_attr(s, 'cost_per_start_kwh') }} kWh ({{ state_attr(s, 'cost_per_start_eur') }} €){% else %}; no cost per start before {{ state_attr(s, 'min_starts_for_cost') }} starts{% endif %}. Heat comes from the unit's panel (whole kWh per day, from photos); electricity from the phase powers. The data book's points are at 35 °C leaving water and moved to the actual one by the Carnot ratio; its part-load points are for another indoor unit.{% endif %}
+
+          - type: custom:plotly-graph
+            title: COP per day over outdoor temperature, measured against data book and model
+            raw_plotly_config: true
+            layout:
+              height: 460
+              margin: {l: 60, r: 20, t: 10, b: 50}
+              legend: {orientation: h, x: 0, y: 1.12}
+              xaxis: {type: linear, title: {text: Mean outdoor temperature of the day (°C)}}
+              yaxis: {title: {text: COP, space heating}}
+            entities:
+              - entity: ""
+                name: Measured (panel heat / measured electricity)
+                type: scatter
+                mode: markers
+                customdata: >-
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop != null)
+                x: $ex getFromConfig("entities.0.customdata").map(d => d.outdoor_c)
+                y: $ex getFromConfig("entities.0.customdata").map(d => d.cop)
+                marker:
+                  size: 11
+                  color: $ex getFromConfig("entities.0.customdata").map(d => d.starts_cycling)
+                  colorscale: [[0, "#1e88e5"], [1, "#e53935"]]
+                  cmin: 0
+                  cmax: 10
+                  colorbar: {title: {text: cycling starts}, thickness: 10}
+                hovertemplate: |-
+                  <b>%{customdata.date}</b><br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
+                  heat %{customdata.heat_kwh} kWh, electricity %{customdata.electricity_kwh:.1f} kWh (panel %{customdata.panel_electricity_kwh})<br>
+                  data book: full load %{customdata.cop_full_load}, part load %{customdata.cop_part_load}; model %{customdata.cop_model}<br>
+                  starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<extra></extra>
+              - entity: ""
+                name: Panel's own COP (heat / panel electricity)
+                type: scatter
+                mode: markers
+                marker: {symbol: circle-open, size: 9, color: "#757575"}
+                customdata: >-
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel != null)
+                x: $ex getFromConfig("entities.1.customdata").map(d => d.outdoor_c)
+                y: $ex getFromConfig("entities.1.customdata").map(d => d.cop_panel)
+              - entity: ""
+                name: Data book, part load (EN 14825)
+                type: scatter
+                mode: lines
+                line: {color: "#43a047", dash: dash}
+                x: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.outdoor_c ?? []
+                y: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.part_load ?? []
+              - entity: ""
+                name: Data book, full load (EN 14511)
+                type: scatter
+                mode: lines
+                line: {color: "#43a047"}
+                x: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.outdoor_c ?? []
+                y: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.full_load ?? []
+              - entity: ""
+                name: Model (ETA × Carnot)
+                type: scatter
+                mode: lines
+                line: {color: "#6a1b9a"}
+                x: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.outdoor_c ?? []
+                y: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.curves?.model ?? []
+
+          - type: custom:plotly-graph
+            title: COP after a start of room heating, relative to steady running (1 = steady)
+            raw_plotly_config: true
+            layout:
+              height: 340
+              margin: {l: 60, r: 20, t: 10, b: 50}
+              showlegend: false
+              xaxis: {type: linear, title: {text: Minutes since the start}}
+              yaxis: {title: {text: COP relative to steady}}
+            entities:
+              - entity: ""
+                type: scatter
+                mode: lines+markers
+                line: {color: "#6a1b9a", shape: hv}
+                customdata: >-
+                  $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.steady_ratio
+                  ? hass.states["sensor.heat_pump_efficiency"].attributes.after_start.filter(b => b.ratio != null) : []
+                x: $ex getFromConfig("entities.0.customdata").map(b => b.minutes)
+                y: >-
+                  $ex getFromConfig("entities.0.customdata").map(b => b.ratio /
+                  hass.states["sensor.heat_pump_efficiency"].attributes.steady_ratio)
+                hovertemplate: "%{x} min: %{y:.2f} of steady, from %{customdata.n} starts<extra></extra>"
+
+          - type: custom:plotly-graph
+            title: Compressor starts per day, by cause
+            raw_plotly_config: true
+            layout:
+              height: 320
+              margin: {l: 60, r: 20, t: 10, b: 50}
+              barmode: stack
+              legend: {orientation: h, x: 0, y: 1.15}
+              xaxis: {type: date}
+              yaxis: {title: {text: Starts per day}}
+            entities:
+              - entity: ""
+                name: Cycling (room heating on its own)
+                type: bar
+                marker: {color: "#e53935"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_cycling)
+              - entity: ""
+                name: After room heating was switched on
+                type: bar
+                marker: {color: "#8d6e63"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_after_off)
+              - entity: ""
+                name: For tank heating
+                type: bar
+                marker: {color: "#fbc02d"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_tank)
+              - entity: ""
+                name: While room heating was off
+                type: bar
+                marker: {color: "#9e9e9e"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_while_off)
+
+          - type: custom:plotly-graph
+            title: How long the compressor runs per start (E19)
+            raw_plotly_config: true
+            layout:
+              height: 300
+              margin: {l: 60, r: 20, t: 10, b: 50}
+              showlegend: false
+              xaxis: {type: linear, title: {text: Run length (hours)}}
+              yaxis: {title: {text: Runs}}
+            entities:
+              - entity: ""
+                type: histogram
+                marker: {color: "#757575"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.run_minutes ?? []).map(m => m / 60)
+
   # A first try at comparing control strategies (examples E20 to E22), to be
   # tested on the data. Net cost = grid import x grid price - feed-in x feed-in
   # tariff; prices in the archive's settings (.env.example). One card over the
