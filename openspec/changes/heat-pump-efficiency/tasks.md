@@ -14,4 +14,4 @@
 
 ## 4. Short stops (principal, 2026-12-19)
 
-- [ ] 4.1 Count pauses under 20 minutes per day, colour the COP points by them, and show them in the starts chart (`shadow/efficiency.py`, the view, README). Verify: test with the 2026-12-15 pattern; on the host, 15 December shows about 75 short stops; a screenshot by the principal.
+- [x] 4.1 Count pauses under 20 minutes per day, colour the COP points by them, and show them in the starts chart (`shadow/efficiency.py`, the view, README). Verify: test with the 2026-12-15 pattern; on the host, 15 December shows about 75 short stops (2026-12-19, test b0c0b78: 71); a screenshot by the principal (2026-12-19, after b0c0b78).
