@@ -12,7 +12,6 @@ here retries.
 import json
 import ssl
 import time
-import urllib.error
 import urllib.request
 
 SHIFT = "number.altherma_austrittswasser_offset"
@@ -103,7 +102,7 @@ class Writer:
                 if shows(self.ha.state(entity)):
                     self.record(entity, value, "done")
                     return
-            except (urllib.error.URLError, OSError, ValueError, KeyError):
+            except Exception:
                 pass  # a read while waiting may fail; only the deadline decides
             if self.clock() - start >= CONFIRM_S:
                 self.record(entity, value, f"not confirmed within {CONFIRM_S // 60} min")

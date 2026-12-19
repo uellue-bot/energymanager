@@ -114,9 +114,22 @@ class Record:
         return None if row is None else row[0]
 
     def last_stop(self):
-        """The time of the newest stop, or None."""
-        row = self.conn.execute("SELECT time FROM event WHERE kind = 'stopped' ORDER BY rowid DESC LIMIT 1").fetchone()
-        return None if row is None else dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+        """The newest stop: (time, the selection stamp seen at the stop), or (None, None)."""
+        row = self.conn.execute("SELECT time, detail FROM event WHERE kind = 'stopped' ORDER BY rowid DESC LIMIT 1"
+                                ).fetchone()
+        if row is None:
+            return None, None
+        return dt.datetime.fromisoformat(row[0].replace("Z", "+00:00")), json.loads(row[1] or "{}").get("stamp")
+
+    def held(self, day, chosen_at):
+        """Whether the test of day was held: written to on day, and no stop or cut short between
+        its choice and the end of day."""
+        end = iso(dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), self.tz))
+        wrote = self.conn.execute("SELECT 1 FROM write WHERE day = ? AND result IN ('done', 'dry run')",
+                                  (day.isoformat(),)).fetchone()
+        broken = self.conn.execute("SELECT 1 FROM event WHERE kind IN ('stopped', 'cut short') AND time >= ? AND time < ?",
+                                   (chosen_at, end)).fetchone()
+        return bool(wrote) and not broken
 
     def test(self, day):
         row = self.conn.execute("SELECT day, chosen_at, leaving_water_c, off_h, forecast_mean_c, plan, dry_run FROM test"
@@ -248,10 +261,12 @@ class Governor:
                                     lambda: record.writes_on(self.wall().astimezone(tz).date()), dry_run, sleep,
                                     clock, allowed=self.still_selected)
         self.dry_run = dry_run
-        # A stop holds, also across restarts, until the research governor is selected again
-        # after it (Home Assistant's stamp, SELECTED_AT).
-        self.stopped_at = record.last_stop()
+        # A stop holds, also across restarts, until Home Assistant's selection stamp
+        # (SELECTED_AT) differs from the one seen at the stop: whatever the stamp's first value.
+        self.stopped_at, self.stop_stamp = record.last_stop()
+        self.stamp = None               # the stamp as last read
         self.resumed_at = None          # when the research governor was last selected
+        self.just_resumed = False       # the first pass after a new selection
         self.selection = None
         self.missing_since = None
         self.pending = None             # (shift, since) a needed shift not written yet
@@ -260,11 +275,12 @@ class Governor:
         self.finished = set()
 
     def still_selected(self):
-        """Read just before each write: is the research governor still selected?"""
+        """Read just before each write: is the research governor still selected? A failed read
+        is a failure (Stop), not a deselection."""
         try:
             return self.ha.state(SELECTOR)["state"] == RESEARCH
-        except Exception:
-            return False
+        except Exception as e:
+            raise writer.Stop(f"the selector could not be read before a write ({type(e).__name__}: {e})") from e
 
     # notifications are tried once; their failure is recorded, nothing else
     def notify(self, message, title="Heat pump governor"):
@@ -281,11 +297,12 @@ class Governor:
     def stop(self, why):
         t = self.wall()
         day = t.astimezone(self.tz).date()
-        self.stopped_at = t
+        self.stopped_at, self.stop_stamp = t, self.stamp
         self.pending = None
-        self.record.event(t, "stopped", {"why": why}, day.isoformat())
+        self.record.event(t, "stopped", {"why": why, "stamp": self.stamp}, day.isoformat())
         off = self.record.last_write(day, writer.HEATING, self.resumed_at) == "off"
-        self.notify(f"Stopped: {why}. It writes nothing until it is selected again."
+        self.notify(f"Stopped: {why}. It writes nothing until it is selected again (select another"
+                    f" option first, then Research governor)."
                     + (" Room heating is OFF and stays off until you switch it on in the Onecta app"
                        " or tap Back to the unit." if off else ""))
 
@@ -299,6 +316,7 @@ class Governor:
             shift_now = self.ha.state(writer.SHIFT)
             heating = self.ha.state(writer.HEATING)
             selected_at = dt.datetime.fromisoformat(stamp["state"]).replace(tzinfo=self.tz)
+            self.stamp = stamp["state"]
             outdoor_c = float(outdoor["state"])  # unavailable or unknown: a missing input
             if writer._number(shift_now["state"]) is None or heating["state"] not in ("off", "heat", "cool", "heat_cool"):
                 raise ValueError(f"shift {shift_now['state']}, room heating {heating['state']}")
@@ -323,18 +341,22 @@ class Governor:
         if value != RESEARCH:
             return
         if self.stopped_at:
-            if selected_at <= self.stopped_at:
+            if self.stamp == self.stop_stamp or selected_at <= self.stopped_at:
                 return
-            self.stopped_at = None
+            self.stopped_at = self.stop_stamp = None
+            self.just_resumed = True
             self.record.event(now, "resumed", {"selected_at": iso(selected_at)}, today.isoformat())
+        if self.resumed_at is not None and self.resumed_at != selected_at:
+            self.just_resumed = True  # selected anew while running; not after a start of the service
         self.resumed_at = selected_at
         try:
             if local.time() >= CHOOSE_AT:
                 day = today + dt.timedelta(days=1)
                 if not self.record.decided(day):
                     self.decide(day, choose_fn)
-            if test:
+            if test and test["dry_run"] == self.dry_run:  # a test is held in the mode it was chosen in
                 self.hold(test, local, shift_now, heating)
+            self.just_resumed = False
             self.finish_yesterday(today)
         except writer.Deselected:
             pass  # the selector changed just before a write: the next pass records it
@@ -380,14 +402,20 @@ class Governor:
         if self.dry_run:  # nothing was written: act as if the dry run's writes had been made
             is_on = is_on if planned_heating is None else planned_heating == "heat"
             current = current if last is None else float(last)
+        step_start = dt.datetime.fromisoformat(step["start"].replace("Z", "+00:00"))
+        in_step = max(step_start, since) if since else step_start
         if want_on != is_on:
-            if planned_heating != ("heat" if want_on else "off"):  # the step's switch, not made yet
-                if want_on:  # the ramp's first shift, then heating back on
-                    self.write_shift(test, step)
+            # The governor switches only where its plan switches (an off window's start and end;
+            # off from the test's first step), or on the first pass after a new selection, and
+            # only once; any other difference is someone else's.
+            planned_switch = (not want_on) if prev is None else bool(prev["on"]) != want_on
+            if (planned_switch or self.just_resumed) and planned_heating != ("heat" if want_on else "off"):
+                if want_on and self.record.last_write(day, writer.SHIFT, in_step) is None:
+                    self.write_shift(test, step)  # the ramp's first shift, then heating back on
                 self.writer.set_heating(want_on)
                 return
-            raise writer.Stop(f"room heating is {heating['state']}, the test needs it "
-                              f"{'on' if want_on else 'off'}: changed by someone else")
+            raise writer.Stop(f"room heating is {heating['state']}, the test needs it {'on' if want_on else 'off'}"
+                              f" and the governor does not switch it now: changed by someone else, or a switch missed")
         if not want_on:
             return  # while off the shift has no effect; the schedule may change it
         desired = self.desired(test, step)
@@ -407,9 +435,8 @@ class Governor:
             return
         if last is not None and current != float(last):
             raise writer.Stop(f"the shift is {current:+.0f}, the governor wrote {float(last):+.0f}: changed by someone else")
-        step_start = dt.datetime.fromisoformat(step["start"].replace("Z", "+00:00"))
         new_step = (prev is None or prev["leaving_water_c"] != step["leaving_water_c"]) and \
-            self.record.last_write(day, writer.SHIFT, max(step_start, since) if since else step_start) is None
+            self.record.last_write(day, writer.SHIFT, in_step) is None
         if last is None or new_step:  # the first write of the test or of a new leaving water, at once
             self.write_shift(test, step)
             return
@@ -424,16 +451,17 @@ class Governor:
         self.pending = None
 
     def finish_yesterday(self, today):
-        """Record yesterday's test as finished, once (unless it was stopped or cut short)."""
+        """Record yesterday's test as finished, once, if it was held (Record.held)."""
         y = today - dt.timedelta(days=1)
         if y.isoformat() in self.finished:
             return
         self.finished.add(y.isoformat())
-        if self.record.test(y) is None:
+        test = self.record.test(y)
+        if test is None:
             return
-        ended = self.record.conn.execute("SELECT 1 FROM event WHERE day = ? AND kind IN ('stopped', 'cut short', 'finished')",
-                                         (y.isoformat(),)).fetchone()
-        if not ended:
+        done = self.record.conn.execute("SELECT 1 FROM event WHERE day = ? AND kind = 'finished'",
+                                        (y.isoformat(),)).fetchone()
+        if not done and self.record.held(y, test["chosen_at"]):
             self.record.event(self.now, "finished", {"writes": self.record.writes_on(y)}, y.isoformat())
 
 

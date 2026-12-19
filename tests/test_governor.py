@@ -178,7 +178,7 @@ class TestGovernor(unittest.TestCase):
 
     def test_dry_run_holds_without_calls(self):
         self.gov = g.Governor(self.ha, self.record, TZ, curve, dry_run=True, sleep=lambda s: None, clock=lambda: 0.0)
-        self.put(a_test(30.0, off_h=3))
+        self.put(a_test(30.0, off_h=3), dry_run=True)
         self.run_minutes(at(0, 0), 2)
         self.run_minutes(at(3, 0), 2)
         self.assertEqual(self.ha.calls, [])
@@ -317,6 +317,64 @@ class TestGovernor(unittest.TestCase):
         self.fail_writes()
         self.run_minutes(at(4, 0), 1)
         self.assertIn("Room heating is OFF", self.ha.notes[-1])
+
+    # --- from the second review, 2026-12-19 --------------------------------------------------
+
+    def test_person_switches_heating_off_in_a_test_without_window(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(11, 0), 1)
+        self.ha.states[writer.HEATING] = {"state": "off"}
+        self.run_minutes(at(12, 0), 3)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_reselected_in_an_off_window_switches_off_once(self):
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 1)
+        self.ha.select(g.UNIT, at(1, 0))
+        self.ha.states[writer.HEATING] = {"state": "heat"}  # the script switched it on
+        self.run_minutes(at(1, 0), 2)
+        self.ha.select(g.RESEARCH, at(1, 30))
+        self.run_minutes(at(1, 30), 5)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off"), ("set_hvac_mode", "off")])
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_service_restart_does_not_switch_over_a_person(self):
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 1)
+        self.ha.states[writer.HEATING] = {"state": "heat"}  # the person, in the Onecta app
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+        self.run_minutes(at(1, 0), 2)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_selector_unreadable_before_a_write_stops(self):
+        self.put(a_test(30.0))
+        state, n = self.ha.state, [0]
+
+        def flaky(entity):
+            if entity == g.SELECTOR:
+                n[0] += 1
+                if n[0] == 2:  # the read just before the write
+                    raise OSError("connection reset")
+            return state(entity)
+        self.ha.state = flaky
+        self.run_minutes(at(12, 0), 1)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_not_finished_without_writes(self):
+        self.put(a_test(30.0))
+        self.ha.select(g.UNIT, at(18, 0, DAY - dt.timedelta(days=1)))
+        self.run_minutes(at(12, 0), 1)
+        self.ha.select(g.RESEARCH, at(0, 0, DAY + dt.timedelta(days=1)))
+        self.run_minutes(at(0, 1, DAY + dt.timedelta(days=1)), 1)
+        self.assertEqual(self.events("finished"), [])
+
+    def test_dry_run_test_not_held_live(self):
+        self.put(a_test(30.0), dry_run=True)
+        self.run_minutes(at(12, 0), 5)
+        self.assertEqual(self.ha.calls, [])
 
     def test_schedule_matches_the_unit_model(self):
         if not HAVE_JAX:
