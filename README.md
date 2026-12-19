@@ -378,11 +378,11 @@ How far to trust it:
 
 The governor writes to the heat pump: it puts room heating into operating points the record lacks, so that their efficiency can be measured. It is the only part of the project that writes to a device. What controls the heat pump is chosen on the view "Room heating plan", card "Heat pump control":
 
-- **Unit's own control:** nothing is written; the unit runs its heating curve and daily shift schedule. This is the setting after installation.
+- **Unit's own control:** selecting it switches room heating on and sets the shift to 0; after that nothing is written, and the unit runs its heating curve and daily shift schedule. This is the setting after installation.
 - **Research governor:** on mild days it runs tests, one local day each.
-- **Money-saving governor:** not available yet; selecting it does the same as "Back to the unit".
+- **Money-saving governor:** not available yet; selecting it goes back to the unit's own control.
 
-**Back to the unit** (the button on the card, and in every notification of the governor) switches room heating on, sets the shift to 0 and selects the unit's own control. It runs in Home Assistant, so it works while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00). Selecting the unit's own control by hand does the same.
+Every notification of the governor has a button **Back to the unit**, which does the same as selecting the unit's own control. Both run in Home Assistant (script `script.heat_pump_back_to_unit`), so they work while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00).
 
 ### What a test is
 

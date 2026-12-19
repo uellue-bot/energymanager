@@ -20,7 +20,7 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 
 ### Requirement: Back to the unit
 
-A button "back to the unit", on the dashboard and in every notification of the governor, SHALL switch room heating on, set the shift to 0 and select the unit's own control. It SHALL work while the governor is stopped or failing, as long as Home Assistant runs. The governor SHALL write nothing until the principal selects it again.
+Selecting the unit's own control on the dashboard, and the button "Back to the unit" in every notification of the governor, SHALL switch room heating on, set the shift to 0 and select the unit's own control (on the dashboard the selection is the button: principal, 2026-12-19). It SHALL work while the governor is stopped or failing, as long as Home Assistant runs. The governor SHALL write nothing until the principal selects it again.
 
 #### Scenario: The house feels too cool during a test (E33)
 - **WHEN** during a test the principal taps "back to the unit" on the phone

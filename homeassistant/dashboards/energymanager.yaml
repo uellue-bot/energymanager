@@ -403,13 +403,10 @@ views:
           - type: entities
             title: Heat pump control
             entities:
+              # Selecting "Unit's own control" is "back to the unit" (heating on, shift 0);
+              # no button of its own on the dashboard (principal, 2026-12-19).
               - entity: input_select.heat_pump_control
                 name: Controlled by
-              # The button's own label names what it does: "Run" read as applying the
-              # selection above (principal, 2026-12-19).
-              - entity: script.heat_pump_back_to_unit
-                name: Back to the unit (heating on, shift 0)
-                action_name: Back to the unit
           - type: markdown
             content: |-
               {% set t = state_attr('sensor.room_heating_plan', 'governor_tests') or {} %}
