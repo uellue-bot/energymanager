@@ -8,7 +8,7 @@ Control the heat pump's room heating from the project, within limits the princip
 
 ### Requirement: What controls the heat pump
 
-A selector in Home Assistant SHALL choose what controls the heat pump's room heating: the unit's own control, the research governor or the money-saving governor. Only the selected one SHALL write; with the unit's own control selected, the project SHALL write nothing to the heat pump. The dashboard SHALL show what is selected, and the record SHALL keep every change of the selection with its time. Until the money-saving governor exists, selecting it SHALL write nothing and notify that it is not available.
+A selector in Home Assistant SHALL choose what controls the heat pump's room heating: the unit's own control, the research governor or the money-saving governor. Only the selected one SHALL write; with the unit's own control selected, the project SHALL write nothing to the heat pump. The dashboard SHALL show what is selected, and the record SHALL keep every change of the selection with its time. Until the money-saving governor exists, selecting it SHALL do what "back to the unit" does and notify that it is not available.
 
 #### Scenario: The principal selects the research governor (E37)
 - **WHEN** the principal selects the research governor
@@ -16,7 +16,7 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 
 #### Scenario: The money-saving governor is selected before it exists (principal, 2026-12-19)
 - **WHEN** the principal selects the money-saving governor
-- **THEN** nothing is written to the heat pump and a notification says that it is not available yet
+- **THEN** the governors write nothing, room heating is switched on and the shift set to 0 as by "back to the unit", and a notification says that it is not available yet (changed after the review of 2026-12-19: otherwise room heating could stay off after an off window with nobody controlling it)
 
 ### Requirement: Back to the unit
 

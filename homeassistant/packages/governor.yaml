@@ -14,6 +14,15 @@ input_select:
       - "Research governor"
       - "Money-saving governor"
 
+input_datetime:
+  # When the research governor was last selected, stamped by the automation below. After a
+  # stop the governor waits for a stamp newer than the stop; unlike the selector's
+  # last_changed it survives a restart of Home Assistant.
+  heat_pump_research_selected:
+    name: Research governor selected at
+    has_date: true
+    has_time: true
+
 script:
   heat_pump_back_to_unit:
     alias: Back to the unit
@@ -35,21 +44,39 @@ script:
         continue_on_error: true
 
 automation:
-  # Selecting the unit's own control by hand does the same as the button. While the
-  # script runs (it selects first), this does not fire it a second time.
+  # Selecting the unit's own control by hand does the same as the button. So does the
+  # money-saving governor while it does not exist, so that room heating is never left off
+  # by a test without anyone controlling it. While the script runs (it selects first), this
+  # does not fire it a second time.
   - id: energymanager_unit_control_selected
     alias: Heat pump back to the unit when selected
     mode: single
     triggers:
       - trigger: state
         entity_id: input_select.heat_pump_control
-        to: "Unit's own control"
+        to:
+          - "Unit's own control"
+          - "Money-saving governor"
     conditions:
       - condition: state
         entity_id: script.heat_pump_back_to_unit
         state: "off"
     actions:
       - action: script.heat_pump_back_to_unit
+
+  # Stamp each selection of the research governor (not fired by a restart: the state
+  # does not change then).
+  - id: energymanager_research_governor_selected
+    alias: Heat pump research governor selected
+    triggers:
+      - trigger: state
+        entity_id: input_select.heat_pump_control
+        to: "Research governor"
+    actions:
+      - action: input_datetime.set_datetime
+        target: {entity_id: input_datetime.heat_pump_research_selected}
+        data:
+          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
 
   # The button in the governor's notifications (action EM_BACK_TO_UNIT).
   - id: energymanager_back_to_unit_from_notification

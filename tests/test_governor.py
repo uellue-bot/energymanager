@@ -40,6 +40,7 @@ def at(hour, minute=0, day=DAY):
 class StubHA:
     def __init__(self, selection="Research governor", selected_at=at(0, 0, DAY - dt.timedelta(days=2))):
         self.states = {g.SELECTOR: {"state": selection, "last_changed": selected_at.isoformat()},
+                       g.SELECTED_AT: {"state": selected_at.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")},
                        g.OUTDOOR: {"state": "10.0"}, writer.SHIFT: {"state": "-2.0"},
                        writer.HEATING: {"state": "heat"}}
         self.calls, self.notes = [], []
@@ -56,7 +57,14 @@ class StubHA:
         self.states[data["entity_id"]] = {"state": str(float(data[key])) if key == "value" else data[key]}
 
     def select(self, value, when):
+        """As the person and Home Assistant's automations do it (governor.yaml)."""
         self.states[g.SELECTOR] = {"state": value, "last_changed": when.isoformat()}
+        if value == g.RESEARCH:
+            self.states[g.SELECTED_AT] = {"state": when.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")}
+
+    def restart(self, when):
+        """Home Assistant restarted: the selector's last_changed moves, the stamp stays."""
+        self.states[g.SELECTOR] = dict(self.states[g.SELECTOR], last_changed=when.isoformat())
 
 
 def a_test(lw=30.0, off_h=0, ramp=None):
@@ -81,10 +89,8 @@ class TestGovernor(unittest.TestCase):
         self.record.conn.close()
         self.dir.cleanup()
 
-    def put(self, test):
-        self.record.add("test", test["day"].isoformat(), g.iso(at(18, 30, DAY - dt.timedelta(days=1))),
-                        test["leaving_water_c"], test["off_h"], test["forecast_mean_c"],
-                        json.dumps({"steps": test["steps"], "predicted": test["predicted"]}))
+    def put(self, test, dry_run=False):
+        self.record.add_test(test["day"], at(18, 30, DAY - dt.timedelta(days=1)), test, dry_run)
 
     def run_minutes(self, start, minutes, choose=lambda now, days: (None, "stub")):
         for m in range(minutes):
@@ -205,6 +211,120 @@ class TestGovernor(unittest.TestCase):
         self.put(a_test(30.0))
         self.run_minutes(at(23, 59), 3)
         self.assertEqual(len(self.events("finished")), 1)
+
+    # --- from the independent review, 2026-12-19 ---------------------------------------------
+
+    def fail_writes(self):
+        def call(domain, service, data):
+            if domain == "notify":
+                self.ha.notes.append(data["message"])
+                return
+            raise OSError("quota")
+        self.ha.call = call
+
+    def test_stop_holds_across_a_restart(self):  # M1
+        self.put(a_test(30.0))
+        real_call = self.ha.call
+        self.fail_writes()
+        self.run_minutes(at(12, 0), 2)
+        self.assertEqual(len(self.events("stopped")), 1)
+        self.ha.call = real_call
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+        self.run_minutes(at(12, 5), 60)
+        self.assertEqual(self.ha.calls, [])
+
+    def test_home_assistant_restart_is_no_new_selection(self):  # M2
+        self.put(a_test(30.0))
+        self.fail_writes()
+        self.run_minutes(at(12, 0), 1)
+        self.ha = StubHA()
+        self.gov.ha = self.gov.writer.ha = self.ha
+        self.ha.restart(at(15, 0))
+        self.run_minutes(at(15, 0), 5)
+        self.assertEqual(self.ha.calls, [])
+        self.ha.select(g.RESEARCH, at(15, 10))
+        self.run_minutes(at(15, 10), 1)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.assertEqual(len(self.events("resumed")), 1)
+
+    def test_no_write_storm_in_the_first_hour(self):  # M3
+        self.put(a_test(30.0))
+        for m in range(60):
+            self.ha.states[g.OUTDOOR] = {"state": "9.0" if m % 2 else "10.0"}
+            self.gov.tick(at(0, 0) + dt.timedelta(minutes=m), lambda now, days: (None, "stub"))
+        self.assertLessEqual(len(self.ha.calls), 2)
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_dry_run_unless_exactly_zero(self):  # M5
+        for value, dry in ((None, True), ("1", True), ("true", True), (" 1", True), ("0", False), (" 0 ", False)):
+            env = {} if value is None else {"EM_GOVERNOR_DRY_RUN": value}
+            self.assertEqual(g.dry_run_from(env), dry, value)
+
+    def test_person_within_the_schedule_window_stops(self):  # S1
+        self.put(a_test(30.0))
+        self.run_minutes(at(9, 50), 1)
+        self.ha.states[writer.SHIFT] = {"state": "-3.0"}  # neither the 10:00 step's 0 nor the governor's 5
+        self.run_minutes(at(10, 5), 2)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_deselected_just_before_a_write(self):  # S2
+        self.put(a_test(30.0))
+        state = self.ha.state
+
+        def flip(entity):  # the person taps Back between the governor's read and its write
+            s = state(entity)
+            if entity == g.OUTDOOR:
+                self.ha.states[g.SELECTOR] = {"state": g.UNIT, "last_changed": at(12, 0).isoformat()}
+            return s
+        self.ha.state = flip
+        self.run_minutes(at(12, 0), 1)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_reselected_after_an_intervention_resumes(self):  # S5
+        self.put(a_test(30.0))
+        self.run_minutes(at(12, 0), 1)
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}
+        self.run_minutes(at(13, 0), 1)
+        self.assertEqual(len(self.events("stopped")), 1)
+        self.ha.select(g.RESEARCH, at(13, 30))
+        self.run_minutes(at(13, 30), 5)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_stop_for_missing_input_ends_the_test(self):  # S6
+        self.put(a_test(30.0))
+        self.run_minutes(at(11, 59), 1)
+        self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
+        self.run_minutes(at(12, 0), 20)
+        self.run_minutes(at(0, 1, DAY + dt.timedelta(days=1)), 1)
+        days = self.record.conn.execute("SELECT day, kind FROM event WHERE kind IN ('stopped', 'finished')").fetchall()
+        self.assertEqual(days, [(DAY.isoformat(), "stopped")])
+
+    def test_only_finished_live_tests_count(self):  # S7
+        self.put(a_test(30.0), dry_run=True)
+        self.record.event(at(0, 1, DAY + dt.timedelta(days=1)), "finished", None, DAY.isoformat())
+        other = dict(a_test(28.0, off_h=4), day=DAY + dt.timedelta(days=1))
+        self.put(other)
+        self.assertEqual(self.record.test_days(), {})
+        self.record.event(at(0, 1, DAY + dt.timedelta(days=2)), "finished", None, other["day"].isoformat())
+        self.assertEqual(self.record.test_days(), {(28.0, True): 1})
+
+    def test_stop_says_heating_is_off(self):  # S3
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 1)
+        self.fail_writes()
+        self.run_minutes(at(4, 0), 1)
+        self.assertIn("Room heating is OFF", self.ha.notes[-1])
+
+    def test_schedule_matches_the_unit_model(self):
+        if not HAVE_JAX:
+            self.skipTest("jax not installed")
+        sys.path.insert(0, str(ROOT / "tools" / "house_model"))
+        import unit
+        self.assertEqual(g.SCHEDULE, dict(unit.BASELINE_SHIFTS))
+        self.assertEqual(g.SCHEDULE_STEPS, tuple(g.SCHEDULE))
 
 
 @unittest.skipUnless(HAVE_JAX, "jax not installed")

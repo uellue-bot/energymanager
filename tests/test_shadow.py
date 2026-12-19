@@ -217,16 +217,18 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
             path = Path(d) / "governor.sqlite"
             db = sqlite3.connect(path)
             db.execute("CREATE TABLE test (day TEXT, chosen_at TEXT, leaving_water_c REAL, off_h INT,"
-                       " forecast_mean_c REAL, plan TEXT)")
+                       " forecast_mean_c REAL, plan TEXT, dry_run INT)")
             db.execute("CREATE TABLE event (time TEXT, day TEXT, kind TEXT, detail TEXT)")
-            db.execute("INSERT INTO test VALUES ('2026-12-21', '', 30.0, 4, 10.0, '{}')")
-            db.execute("INSERT INTO test VALUES ('2026-12-22', '', 28.0, 0, 9.0, '{}')")
+            db.execute("INSERT INTO test VALUES ('2026-12-21', '', 30.0, 4, 10.0, '{}', 0)")
+            db.execute("INSERT INTO test VALUES ('2026-12-22', '', 28.0, 0, 9.0, '{}', 0)")
+            db.execute("INSERT INTO test VALUES ('2026-12-23', '', 32.0, 3, 9.0, '{}', 1)")
             db.execute("INSERT INTO event VALUES ('', '2026-12-21', 'finished', NULL)")
             db.execute("INSERT INTO event VALUES ('', '2026-12-22', 'cut short', NULL)")
             db.commit()
             db.close()
             self.assertEqual(shadow.governor_tests(str(path)),
-                             {"2026-12-21": "30 °C, 4 h off", "2026-12-22": "28 °C (cut short)"})
+                             {"2026-12-21": "30 °C, 4 h off", "2026-12-22": "28 °C (cut short)",
+                              "2026-12-23": "32 °C, 3 h off (dry run) (planned or running)"})
         self.assertEqual(shadow.governor_tests(None), {})
 
     def test_newest_panel_day(self):

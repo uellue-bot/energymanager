@@ -48,8 +48,15 @@ CHOOSE_AT = dt.time(18, 30)         # after the evening's forecasts and the hour
 SCHEDULE_WINDOW = dt.timedelta(minutes=30)  # after a step of the unit's schedule its change may show
 WRITES_PER_WINDOW = 2
 HOLD_FOR = dt.timedelta(minutes=30)  # a new shift is written once it has been needed this long
+OUTDOOR_MEAN = dt.timedelta(hours=1)  # the shift follows the outdoor temperature's mean over this
 INPUT_GRACE = dt.timedelta(minutes=15)  # an input missing for longer stops the governor
 LOOP_S = 60
+# Home Assistant stamps the time the research governor was last selected (governor.yaml);
+# restored across restarts, unlike the selector's last_changed.
+SELECTED_AT = "input_datetime.heat_pump_research_selected"
+# The unit's own daily shift schedule (tools/house_model/unit.py BASELINE_SHIFTS, checked by a test):
+# local hour -> shift. Within the window after a step, the step's value is the schedule's.
+SCHEDULE = {0: -2.0, 10: 0.0, 11: 3.0, 15: 1.0, 18: 0.0, 22: -1.0}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS selection (time TEXT NOT NULL, value TEXT NOT NULL);
@@ -59,7 +66,8 @@ CREATE TABLE IF NOT EXISTS test (
     leaving_water_c REAL NOT NULL,
     off_h INTEGER NOT NULL,         -- 0: no off window; else hours from 00:00
     forecast_mean_c REAL NOT NULL,
-    plan TEXT NOT NULL              -- JSON: hourly steps and the model's prediction
+    plan TEXT NOT NULL,             -- JSON: hourly steps and the model's prediction
+    dry_run INTEGER NOT NULL        -- 1: chosen in a dry run, nothing written
 );
 CREATE TABLE IF NOT EXISTS write (
     time TEXT NOT NULL, day TEXT NOT NULL, entity TEXT NOT NULL, value TEXT NOT NULL, result TEXT NOT NULL);
@@ -90,21 +98,33 @@ class Record:
     def write(self, now, entity, value, result):
         self.add("write", iso(now), now.astimezone(self.tz).date().isoformat(), entity, str(value), result)
 
+    def add_test(self, day, chosen_at, result, dry_run):
+        self.add("test", day.isoformat(), iso(chosen_at), result["leaving_water_c"], result["off_h"],
+                 result["forecast_mean_c"], json.dumps({"steps": result["steps"], "predicted": result["predicted"]}),
+                 int(dry_run))
+
     def writes_on(self, day):
         return self.conn.execute("SELECT count(*) FROM write WHERE day = ?", (day.isoformat(),)).fetchone()[0]
 
-    def last_write(self, day, entity):
+    def last_write(self, day, entity, since=None):
+        """The value last written to entity on day (dry runs included), from since on."""
         row = self.conn.execute("SELECT value FROM write WHERE day = ? AND entity = ? AND result IN ('done', 'dry run')"
-                                " ORDER BY rowid DESC LIMIT 1", (day.isoformat(), entity)).fetchone()
+                                " AND time >= ? ORDER BY rowid DESC LIMIT 1",
+                                (day.isoformat(), entity, iso(since) if since else "")).fetchone()
         return None if row is None else row[0]
 
+    def last_stop(self):
+        """The time of the newest stop, or None."""
+        row = self.conn.execute("SELECT time FROM event WHERE kind = 'stopped' ORDER BY rowid DESC LIMIT 1").fetchone()
+        return None if row is None else dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+
     def test(self, day):
-        row = self.conn.execute("SELECT day, chosen_at, leaving_water_c, off_h, forecast_mean_c, plan FROM test"
+        row = self.conn.execute("SELECT day, chosen_at, leaving_water_c, off_h, forecast_mean_c, plan, dry_run FROM test"
                                 " WHERE day = ?", (day.isoformat(),)).fetchone()
         if row is None:
             return None
         return {"day": row[0], "chosen_at": row[1], "leaving_water_c": row[2], "off_h": row[3],
-                "forecast_mean_c": row[4], **json.loads(row[5])}
+                "forecast_mean_c": row[4], **json.loads(row[5]), "dry_run": bool(row[6])}
 
     def decided(self, day):
         """Whether the choice for day was made (a test, or a recorded reason for none)."""
@@ -112,16 +132,18 @@ class Record:
             "SELECT 1 FROM event WHERE kind = 'no test' AND day = ?", (day.isoformat(),)).fetchone() is not None
 
     def test_days(self):
-        """Test days so far per operating point (leaving water, with off window)."""
+        """Finished test days so far per operating point (leaving water, with off window); dry
+        runs and tests stopped or cut short do not count."""
         out = {}
-        for lw, off in self.conn.execute("SELECT leaving_water_c, off_h FROM test"):
+        for lw, off in self.conn.execute("SELECT leaving_water_c, off_h FROM test WHERE dry_run = 0 AND day IN"
+                                         " (SELECT day FROM event WHERE kind = 'finished')"):
             out[(lw, off > 0)] = out.get((lw, off > 0), 0) + 1
         return out
 
 
 # --- choosing a test -------------------------------------------------------------------------
 
-def shift_for(leaving_water_c, outdoor_c, curve):
+def shift_for(leaving_water_c, outdoor_c, curve):  # for the plan; holding uses Governor.desired
     """The whole-degree shift that brings the curve's value to leaving_water_c, within range."""
     return int(np.clip(np.round(leaving_water_c - float(curve(outdoor_c))), *writer.SHIFT_RANGE))
 
@@ -217,43 +239,67 @@ def step_at(test, now):
 
 
 class Governor:
-    def __init__(self, ha, record, tz, curve, dry_run=False, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, ha, record, tz, curve, dry_run=False, sleep=time.sleep, clock=time.monotonic, wall=None):
         self.ha, self.record, self.tz, self.curve = ha, record, tz, curve
         self.now = None
-        self.writer = writer.Writer(ha, lambda e, v, r: record.write(self.now, e, v, r),
-                                    lambda: record.writes_on(self.now.astimezone(tz).date()), dry_run, sleep, clock)
+        # the time now, for records made after waiting for a write's confirmation
+        self.wall = wall or (lambda: self.now)
+        self.writer = writer.Writer(ha, lambda e, v, r: record.write(self.wall(), e, v, r),
+                                    lambda: record.writes_on(self.wall().astimezone(tz).date()), dry_run, sleep,
+                                    clock, allowed=self.still_selected)
         self.dry_run = dry_run
-        self.stopped_at = None          # a Stop: nothing is written until the selector is set again
+        # A stop holds, also across restarts, until the research governor is selected again
+        # after it (Home Assistant's stamp, SELECTED_AT).
+        self.stopped_at = record.last_stop()
+        self.resumed_at = None          # when the research governor was last selected
         self.selection = None
         self.missing_since = None
         self.pending = None             # (shift, since) a needed shift not written yet
         self.window_writes = {}         # schedule step -> writes in its window
+        self.outdoor = []               # (time, °C) over the last OUTDOOR_MEAN
         self.finished = set()
+
+    def still_selected(self):
+        """Read just before each write: is the research governor still selected?"""
+        try:
+            return self.ha.state(SELECTOR)["state"] == RESEARCH
+        except Exception:
+            return False
 
     # notifications are tried once; their failure is recorded, nothing else
     def notify(self, message, title="Heat pump governor"):
+        if self.dry_run:
+            message = "(Dry run, nothing written.) " + message
         data = {"message": message, "title": title,
                 "data": {"actions": [{"action": BACK_ACTION, "title": "Back to the unit"}]}}
         try:
             self.ha.call(*NOTIFY, data)
         except Exception as e:
-            self.record.event(self.now, "notification failed", {"message": message, "error": f"{type(e).__name__}: {e}"})
+            self.record.event(self.wall(), "notification failed",
+                              {"message": message, "error": f"{type(e).__name__}: {e}"})
 
-    def stop(self, why, day=None):
-        self.stopped_at = self.now
+    def stop(self, why):
+        t = self.wall()
+        day = t.astimezone(self.tz).date()
+        self.stopped_at = t
         self.pending = None
-        self.record.event(self.now, "stopped", {"why": why}, day)
-        self.notify(f"Stopped: {why}. It writes nothing until it is selected again.")
+        self.record.event(t, "stopped", {"why": why}, day.isoformat())
+        off = self.record.last_write(day, writer.HEATING, self.resumed_at) == "off"
+        self.notify(f"Stopped: {why}. It writes nothing until it is selected again."
+                    + (" Room heating is OFF and stays off until you switch it on in the Onecta app"
+                       " or tap Back to the unit." if off else ""))
 
     def tick(self, now, choose_fn):
         """One pass of the loop: selector, choice for tomorrow, holding today's test."""
         self.now = now
         try:
             sel = self.ha.state(SELECTOR)
+            stamp = self.ha.state(SELECTED_AT)
             outdoor = self.ha.state(OUTDOOR)
             shift_now = self.ha.state(writer.SHIFT)
             heating = self.ha.state(writer.HEATING)
-            float(outdoor["state"])  # unavailable or unknown: a missing input
+            selected_at = dt.datetime.fromisoformat(stamp["state"]).replace(tzinfo=self.tz)
+            outdoor_c = float(outdoor["state"])  # unavailable or unknown: a missing input
             if writer._number(shift_now["state"]) is None or heating["state"] not in ("off", "heat", "cool", "heat_cool"):
                 raise ValueError(f"shift {shift_now['state']}, room heating {heating['state']}")
             self.missing_since = None
@@ -262,8 +308,8 @@ class Governor:
             if now - self.missing_since >= INPUT_GRACE and self.selection == RESEARCH and not self.stopped_at:
                 self.stop(f"Home Assistant unreadable for {INPUT_GRACE.seconds // 60} min ({type(e).__name__}: {e})")
             return
+        self.outdoor = [(t, v) for t, v in self.outdoor if now - t < OUTDOOR_MEAN] + [(now, outdoor_c)]
         value = sel["state"]
-        changed = dt.datetime.fromisoformat(sel["last_changed"])
         local = now.astimezone(self.tz)
         today = local.date()
         test = self.record.test(today)
@@ -271,25 +317,29 @@ class Governor:
             self.record.add("selection", iso(now), value)
             if self.selection == RESEARCH and test and not self.stopped_at:
                 self.record.event(now, "cut short", {"by": f"selection: {value}"}, today.isoformat())
-            if value == SAVING:
-                self.notify("The money-saving governor is not available yet; nothing is written.")
+            if value == SAVING:  # Home Assistant goes back to the unit's own control (governor.yaml)
+                self.notify("The money-saving governor is not available yet; back to the unit's own control.")
             self.selection = value
         if value != RESEARCH:
             return
         if self.stopped_at:
-            if changed <= self.stopped_at:
+            if selected_at <= self.stopped_at:
                 return
-            self.stopped_at = None  # selected again after the stop
+            self.stopped_at = None
+            self.record.event(now, "resumed", {"selected_at": iso(selected_at)}, today.isoformat())
+        self.resumed_at = selected_at
         try:
             if local.time() >= CHOOSE_AT:
                 day = today + dt.timedelta(days=1)
                 if not self.record.decided(day):
                     self.decide(day, choose_fn)
             if test:
-                self.hold(test, local, outdoor, shift_now, heating)
+                self.hold(test, local, shift_now, heating)
             self.finish_yesterday(today)
+        except writer.Deselected:
+            pass  # the selector changed just before a write: the next pass records it
         except writer.Stop as e:
-            self.stop(str(e), today.isoformat())
+            self.stop(str(e))
 
     def decide(self, day, choose_fn):
         try:
@@ -299,63 +349,78 @@ class Governor:
         if result is None:
             self.record.event(self.now, "no test", {"reason": reason}, day.isoformat())
             return
-        self.record.add("test", day.isoformat(), iso(self.now), result["leaving_water_c"], result["off_h"],
-                        result["forecast_mean_c"], json.dumps({"steps": result["steps"], "predicted": result["predicted"]}))
+        self.record.add_test(day, self.now, result, self.dry_run)
         window = f" with room heating off from 00:00 for {result['off_h']} h" if result["off_h"] else ""
         self.notify(f"Test on {day:%a %d %b}: leaving water {result['leaving_water_c']:.0f} °C{window}"
                     f" (forecast {result['forecast_mean_c']:.1f} °C).")
 
-    def hold(self, test, local, outdoor, shift_now, heating):
+    def outdoor_mean(self):
+        return float(np.mean([v for _, v in self.outdoor]))
+
+    def desired(self, test, step):
+        """The shift for the step at the last hour's mean outdoor temperature; in a ramp hour
+        rounded down, so that it never asks above the screed's limit."""
+        lw = step["leaving_water_c"]
+        exact = lw - float(self.curve(self.outdoor_mean()))
+        shift = np.floor(exact) if lw < test["leaving_water_c"] else np.round(exact)
+        return int(np.clip(shift, *writer.SHIFT_RANGE))
+
+    def hold(self, test, local, shift_now, heating):
         now = self.now
         day = local.date()
         step, prev = step_at(test, now)
         if step is None:
             return
+        since = self.resumed_at  # after a new selection, only its own writes count
         want_on = bool(step["on"])
         is_on = heating["state"] != "off"
-        planned_heating = self.record.last_write(day, writer.HEATING)
-        last = self.record.last_write(day, writer.SHIFT)
+        planned_heating = self.record.last_write(day, writer.HEATING, since)
+        last = self.record.last_write(day, writer.SHIFT, since)
         current = writer._number(shift_now["state"])
         if self.dry_run:  # nothing was written: act as if the dry run's writes had been made
             is_on = is_on if planned_heating is None else planned_heating == "heat"
             current = current if last is None else float(last)
-        transition = prev is None or bool(prev["on"]) != want_on
         if want_on != is_on:
-            if transition and planned_heating != ("heat" if want_on else "off"):
+            if planned_heating != ("heat" if want_on else "off"):  # the step's switch, not made yet
                 if want_on:  # the ramp's first shift, then heating back on
-                    self.write_shift(step, outdoor)
+                    self.write_shift(test, step)
                 self.writer.set_heating(want_on)
                 return
             raise writer.Stop(f"room heating is {heating['state']}, the test needs it "
                               f"{'on' if want_on else 'off'}: changed by someone else")
         if not want_on:
             return  # while off the shift has no effect; the schedule may change it
-        desired = shift_for(step["leaving_water_c"], float(outdoor["state"]), self.curve)
+        desired = self.desired(test, step)
         win = in_schedule_window(local)
         if current == desired:
             self.pending = None
             return
         if win is not None:
+            # the schedule's own value is expected here; any other is someone else's
+            if last is not None and current not in (SCHEDULE[win.hour], float(last)):
+                raise writer.Stop(f"the shift is {current:+.0f}, neither the schedule's {SCHEDULE[win.hour]:+.0f}"
+                                  f" nor the governor's {float(last):+.0f}: changed by someone else")
             n = self.window_writes.get(win, 0)
             if n < WRITES_PER_WINDOW:
                 self.window_writes[win] = n + 1
-                self.write_shift(step, outdoor)
+                self.write_shift(test, step)
             return
         if last is not None and current != float(last):
             raise writer.Stop(f"the shift is {current:+.0f}, the governor wrote {float(last):+.0f}: changed by someone else")
-        new_hour = prev is None or prev["leaving_water_c"] != step["leaving_water_c"]
-        if last is None or new_hour:
-            self.write_shift(step, outdoor)
+        step_start = dt.datetime.fromisoformat(step["start"].replace("Z", "+00:00"))
+        new_step = (prev is None or prev["leaving_water_c"] != step["leaving_water_c"]) and \
+            self.record.last_write(day, writer.SHIFT, max(step_start, since) if since else step_start) is None
+        if last is None or new_step:  # the first write of the test or of a new leaving water, at once
+            self.write_shift(test, step)
             return
         if self.pending is None or self.pending[0] != desired:
             self.pending = (desired, now)
         elif now - self.pending[1] >= HOLD_FOR:
-            self.write_shift(step, outdoor)
+            self.write_shift(test, step)
 
-    def write_shift(self, step, outdoor):
-        curve_c = float(self.curve(float(outdoor["state"])))
-        shift = shift_for(step["leaving_water_c"], float(outdoor["state"]), self.curve)
-        self.writer.set_shift(shift, curve_c + shift)
+    def write_shift(self, test, step):
+        shift = self.desired(test, step)
+        self.writer.set_shift(shift, float(self.curve(self.outdoor_mean())) + shift)
         self.pending = None
 
     def finish_yesterday(self, today):
@@ -372,13 +437,18 @@ class Governor:
             self.record.event(self.now, "finished", {"writes": self.record.writes_on(y)}, y.isoformat())
 
 
+def dry_run_from(env):
+    """Live writes only when EM_GOVERNOR_DRY_RUN is exactly 0; anything else, or nothing, is a dry run."""
+    return env.get("EM_GOVERNOR_DRY_RUN", "1").strip() != "0"
+
+
 def main():
     import shadow
     import unit
     env = {"EM_HA_DB": "/ha/home-assistant_v2.db", "EM_ARCHIVE_DB": "/forecasts/forecasts.sqlite",
            "EM_COLLECTOR_DB": "/collector/collector.sqlite", "EM_GOVERNOR_DB": "/data/governor.sqlite",
            "EM_HA_URL": "http://localhost:8123"} | {k: v for k, v in os.environ.items() if k.startswith("EM_")}
-    dry = env.get("EM_GOVERNOR_DRY_RUN", "0") == "1"
+    dry = dry_run_from(env)
     ha = writer.HomeAssistant(env["EM_HA_URL"], os.environ["HA_TOKEN"], env.get("EM_HA_CAFILE") or None)
     record = Record(env["EM_GOVERNOR_DB"], shadow.TZ)
     sh = shadow.Shadow()
@@ -392,8 +462,9 @@ def main():
             for s in sources:
                 s.close()
 
-    gov = Governor(ha, record, shadow.TZ, curve, dry_run=dry)
-    print(f"governor: started{' (dry run)' if dry else ''}", flush=True)
+    gov = Governor(ha, record, shadow.TZ, curve, dry_run=dry, wall=lambda: dt.datetime.now(UTC))
+    print(f"governor: started{' (dry run)' if dry else ''}"
+          f"{', stopped since ' + iso(gov.stopped_at) if gov.stopped_at else ''}", flush=True)
     while True:
         now = dt.datetime.now(UTC)
         try:

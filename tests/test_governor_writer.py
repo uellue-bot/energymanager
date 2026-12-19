@@ -111,6 +111,23 @@ class TestWriter(unittest.TestCase):
         self.assertEqual(ha.calls, [])
         self.assertEqual([r[2] for r in rows], ["dry run", "dry run"])
 
+    def test_not_written_when_deselected(self):  # read just before each write
+        ha = StubHA()
+        rows, clock = [], Clock()
+        w = writer.Writer(ha, lambda e, v, r: rows.append((e, v, r)), lambda: 0, False, clock.sleep, clock,
+                          allowed=lambda: False)
+        with self.assertRaises(writer.Deselected):
+            w.set_heating(False)
+        self.assertEqual((ha.calls, rows), ([], []))
+
+    def test_any_error_of_the_call_is_a_stop(self):
+        import http.client
+        ha = StubHA(refuse=http.client.IncompleteRead(b""))
+        w, rows = make(ha)
+        with self.assertRaises(writer.Stop):
+            w.set_shift(1, 28.0)
+        self.assertTrue(rows[0][2].startswith("failed"))
+
     def test_dry_run_counts_against_the_budget(self):
         ha = StubHA()
         w, rows = make(ha, writes=40, dry_run=True)

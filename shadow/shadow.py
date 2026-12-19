@@ -336,9 +336,9 @@ def governor_tests(path):
     try:
         ends = {day: kind for day, kind in conn.execute(
             "SELECT day, kind FROM event WHERE kind IN ('finished', 'stopped', 'cut short') ORDER BY rowid")}
-        return {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") +
-                     ("" if ends.get(day, "finished") == "finished" else f" ({ends[day]})")
-                for day, lw, off in conn.execute("SELECT day, leaving_water_c, off_h FROM test")}
+        return {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") + (" (dry run)" if dry else "") +
+                     ("" if ends.get(day) == "finished" else f" ({ends.get(day, 'planned or running')})")
+                for day, lw, off, dry in conn.execute("SELECT day, leaving_water_c, off_h, dry_run FROM test")}
     finally:
         conn.close()
 
@@ -357,15 +357,19 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None,
                 try:
                     with open(Path(db_path).with_name(EFFICIENCY_FILE), "rb") as f:
                         out = json.loads(f.read())
-                except OSError:
+                except (OSError, ValueError):
                     out = {"missing": "not computed yet", "days": []}
-                try:  # read at each request: the panel figures and tests change during the day
+                # read at each request: the panel figures and tests change during the day
+                try:
                     out["panel_newest_day"] = newest_panel_day(unit_figures)
+                except Exception as e:
+                    out["panel_missing"] = f"{type(e).__name__}: {e}"
+                try:
                     tests = governor_tests(governor_db)
                     for d in out.get("days", []):
                         d["test"] = tests.get(d["date"])
                 except Exception as e:
-                    out["extras_missing"] = f"{type(e).__name__}: {e}"
+                    out["tests_missing"] = f"{type(e).__name__}: {e}"
                 self.reply(json.dumps(out).encode())
                 return
             if path != "/room-heating-plan":

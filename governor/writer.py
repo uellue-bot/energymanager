@@ -29,6 +29,10 @@ class Stop(Exception):
     """Something went wrong; the governor writes nothing more until the principal selects it again."""
 
 
+class Deselected(Exception):
+    """The research governor is no longer selected: the write is not made, nothing went wrong."""
+
+
 class HomeAssistant:
     """Home Assistant's REST API with a long-lived token."""
 
@@ -56,11 +60,13 @@ class Writer:
     """Writes the shift and room heating on/off within the limits and the write budget.
 
     record(entity, value, result) stores each write and returns nothing; writes_today() counts
-    the writes of the current local day, dry runs included."""
+    the writes of the current local day, dry runs included; allowed() is read just before each
+    write and must say that the research governor is still selected."""
 
-    def __init__(self, ha, record, writes_today, dry_run=False, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, ha, record, writes_today, dry_run=False, sleep=time.sleep, clock=time.monotonic,
+                 allowed=lambda: True):
         self.ha, self.record, self.writes_today, self.dry_run = ha, record, writes_today, dry_run
-        self.sleep, self.clock = sleep, clock
+        self.sleep, self.clock, self.allowed = sleep, clock, allowed
 
     def set_shift(self, shift, leaving_water_c):
         """Set the shift; leaving_water_c is the leaving water the governor asks for with it."""
@@ -81,12 +87,14 @@ class Writer:
         if n >= MAX_WRITES:
             self.record(entity, value, f"refused: {n} writes today, at most {MAX_WRITES}")
             raise Stop(f"write budget used up: {n} writes today, at most {MAX_WRITES}")
+        if not self.allowed():
+            raise Deselected(f"not writing {value} to {entity}: the research governor is no longer selected")
         if self.dry_run:
             self.record(entity, value, "dry run")
             return
         try:
             self.ha.call(domain, service, data)
-        except (urllib.error.URLError, OSError, ValueError) as e:  # HTTPError is a URLError
+        except Exception as e:  # any error of the call: counted, recorded, a stop
             self.record(entity, value, f"failed: {type(e).__name__}: {e}")
             raise Stop(f"writing {value} to {entity} failed: {type(e).__name__}: {e}") from e
         start = self.clock()

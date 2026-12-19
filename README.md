@@ -380,7 +380,7 @@ The governor writes to the heat pump: it puts room heating into operating points
 
 - **Unit's own control:** nothing is written; the unit runs its heating curve and daily shift schedule. This is the setting after installation.
 - **Research governor:** on mild days it runs tests, one local day each.
-- **Money-saving governor:** not available yet; selecting it writes nothing.
+- **Money-saving governor:** not available yet; selecting it does the same as "Back to the unit".
 
 **Back to the unit** (the button on the card, and in every notification of the governor) switches room heating on, sets the shift to 0 and selects the unit's own control. It runs in Home Assistant, so it works while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00). Selecting the unit's own control by hand does the same.
 
@@ -388,21 +388,23 @@ The governor writes to the heat pump: it puts room heating into operating points
 
 At 18:30 the governor decides whether tomorrow is a test day. A day qualifies when the temperature forecast gives a daily mean of 5–12 °C. The points are leaving water 28, 30 or 32 °C, each with or without room heating off from 00:00 for 3 to 6 hours. The house model runs each point from the house's current state, as the room heating plan does; a point qualifies if the dining room stays above the comfort edge (19.2 °C by day, 2 K lower 21:30–05:30) and at or below 23 °C. With an off window, it takes the longest that qualifies. Among the qualifying points it takes the one with the fewest test days so far. A notification announces the test.
 
-On the test day it holds the leaving water through the shift: the point minus the heating curve's value at the unit's outdoor temperature, in whole degrees. It writes a new shift once the needed one has differed for 30 minutes, and again after each step of the unit's schedule, which overwrites the shift. After an off window the leaving water first stays at most 10 °C above the floor for 2 hours (the screed's limit). A test goes ahead whatever weather comes and counts with the weather it got.
+On the test day it holds the leaving water through the shift: the point minus the heating curve's value at the unit's outdoor temperature (its mean over the last hour), in whole degrees. It writes a new shift once the needed one has differed for 30 minutes, and again after each step of the unit's schedule, which overwrites the shift. On the replay of a mild day (15 December 2026) that made 8–12 writes. After an off window the leaving water first stays at most 10 °C above the floor for 2 hours (the screed's limit). A test goes ahead whatever weather comes and counts with the weather it got.
 
 ### When it stops
 
-It plans with about 15 writes a day (Onecta allows 200 calls a day, the integration's reads included) and never makes more than 40. It stops, notifies you once and writes nothing more until you select the research governor again, when:
+It plans with at most 20 writes a day (Onecta allows 200 calls a day, the integration's reads included) and never makes more than 40. It stops, notifies you once and writes nothing more until you select the research governor again, when:
 - a write fails or the entity does not show the value within 15 minutes;
 - the 41st write of the day would be needed;
 - Home Assistant or one of its values is unavailable for 15 minutes;
-- the shift or room heating changes in a way it did not write (outside the 30 minutes after a step of the schedule): that is you, in the Onecta app, and it does not write over it.
+- the shift or room heating changes in a way it did not write: that is you, in the Onecta app, and it does not write over it. In the 30 minutes after a step of the unit's schedule, the schedule's own value is expected.
 
-It does not try to repair anything. Room heating may then be off: switch it on in the Onecta app, or press "Back to the unit". If the host itself fails during an off window, no notification comes and room heating stays off until switched on.
+It does not try to repair anything. A stop holds across restarts of the governor and of Home Assistant: only a new selection of the research governor ends it (Home Assistant stamps it in `input_datetime.heat_pump_research_selected`). Room heating may be off at a stop; the notification then says so: switch it on in the Onecta app, or press "Back to the unit". If the host itself fails during an off window, no notification comes and room heating stays off until switched on.
+
+The governor reads the selector again just before each write, so "Back to the unit" never races a write.
 
 ### Record and dry run
 
-Every test, every write and every stop is kept in `<EM_DATA_DIR>/governor/governor.sqlite` (tables `test`, `write`, `event`, `selection`). `EM_GOVERNOR_DRY_RUN` in `.env` is `1` unless set otherwise: the governor then records the writes it would make and makes none. Set it to `0` only after reading a dry run's record (`sqlite3 <EM_DATA_DIR>/governor/governor.sqlite 'SELECT * FROM write'`).
+Every test, every write and every stop is kept in `<EM_DATA_DIR>/governor/governor.sqlite` (tables `test`, `write`, `event`, `selection`). `EM_GOVERNOR_DRY_RUN` in `.env` is `1` unless set otherwise: the governor then records the writes it would make and makes none, and its notifications start with "(Dry run, nothing written.)". Only exactly `0` makes it write. Set it to `0` only after reading a dry run's record (`sqlite3 <EM_DATA_DIR>/governor/governor.sqlite 'SELECT * FROM write'`).
 
 Setup: `mkdir -p "<EM_DATA_DIR>/governor"`, owned by uid 1000 as for the shadow service. It uses `HA_TOKEN` from `.env`. Check: `docker compose logs governor` shows `governor: started (dry run)`.
 
