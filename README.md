@@ -104,7 +104,7 @@ Integrations:
 - **Daikin Onecta** (Marketplace, v5.0.4): an application on the Daikin developer portal with the redirect URI `https://my.home-assistant.io/redirect/oauth`; enter its client ID and secret when Home Assistant asks. Polls every 10 min from 07:00 to 22:00 and every 30 min otherwise, about 108 of the 200 calls per day.
 
 Dashboard cards (Marketplace, category "Dashboard"; installing one also registers it as a dashboard resource):
-- **apexcharts-card** (v2.2.3, MIT): the time-series charts.
+- **apexcharts-card** (v3.1.0, MIT): the time-series charts.
 - **plotly-graph-card** (v4.0.2, MIT, repository `dbuezas/lovelace-plotly-graph-card`): plots whose x-axis is not time, such as cost over outdoor temperature, with hover text per point.
 
 To test how a Daikin cloud outage shows up without touching the unit, see `compose.mock-daikin-outage.yaml`.

@@ -15,6 +15,9 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
+              # apexcharts-card v3 shows each series' last value here by default, with the
+              # entity's unit (€ for the plan sensor); the legend names the series
+              show_states: false
               title: Solar headroom, next 48 h (kW)
             graph_span: 48h
             span:
@@ -341,6 +344,7 @@ views:
       - type: custom:apexcharts-card
         header:
           show: true
+          show_states: false  # as on the other apexcharts cards
           title: Solar energy per hour (Wh)
         graph_span: 48h
         span:
@@ -422,6 +426,9 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
+              # apexcharts-card v3 shows each series' last value here by default, with the
+              # entity's unit (€ for the plan sensor); the legend names the series
+              show_states: false
               title: Inputs (forecast ahead, measured PV behind)
             graph_span: 72h
             span:
@@ -502,6 +509,9 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
+              # apexcharts-card v3 shows each series' last value here by default, with the
+              # entity's unit (€ for the plan sensor); the legend names the series
+              show_states: false
               title: Leaving water, plan against regular
             graph_span: 72h
             span:
@@ -611,8 +621,10 @@ views:
                 show:
                   legend_value: false
                 data_generator: |
-                  return (entity.attributes.governor_steps || []).map(s =>
-                    [new Date(s.start).getTime(), s.leaving_water_c]);
+                  // a closing point ends the line with the test's last hour
+                  const s = entity.attributes.governor_steps || [];
+                  return [...s.map(x => [new Date(x.start).getTime(), x.leaving_water_c]),
+                          ...s.slice(-1).map(x => [new Date(x.start).getTime() + 3600e3, null])];
               - entity: sensor.altherma_climatecontrol_austrittswasser_temperatur
                 name: Measured (tank heating included)
                 yaxis_id: lw
@@ -630,6 +642,9 @@ views:
           - type: custom:apexcharts-card
             header:
               show: true
+              # apexcharts-card v3 shows each series' last value here by default, with the
+              # entity's unit (€ for the plan sensor); the legend names the series
+              show_states: false
               title: Dining room (°C), model value against the comfort edge
             graph_span: 72h
             span:
@@ -695,8 +710,10 @@ views:
                 show:
                   legend_value: false
                 data_generator: |
-                  return (entity.attributes.governor_steps || []).map(s =>
-                    [new Date(s.start).getTime(), s.dining_c]);
+                  // a closing point ends the line with the test's last hour
+                  const s = entity.attributes.governor_steps || [];
+                  return [...s.map(x => [new Date(x.start).getTime(), x.dining_c]),
+                          ...s.slice(-1).map(x => [new Date(x.start).getTime() + 3600e3, null])];
               - entity: sensor.dining_room_temperature
                 name: Thermometer, measured
                 color: "#212121"
