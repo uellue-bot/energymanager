@@ -343,6 +343,23 @@ def governor_tests(path):
         conn.close()
 
 
+def governor_steps(path, first, last):
+    """The hourly steps of the research governor's tests from local date first to last:
+    [{"start", "leaving_water_c"}], leaving_water_c None while room heating is off. Empty
+    without a record."""
+    if not path or not Path(path).exists():
+        return []
+    conn = ro(path)
+    try:
+        out = []
+        for (body,) in conn.execute("SELECT plan FROM test WHERE day >= ? AND day <= ? ORDER BY day",
+                                    (first.isoformat(), last.isoformat())):
+            out += [{"start": s["start"], "leaving_water_c": s["leaving_water_c"]} for s in json.loads(body)["steps"]]
+        return out
+    finally:
+        conn.close()
+
+
 def newest_panel_day(path):
     """The newest complete day in the unit's panel figures, or None."""
     days = load_efficiency().panel_days(path)
@@ -385,8 +402,11 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None,
                     today = clock().astimezone(TZ).date()
                     out["governor_tests"] = {d: t for d, t in governor_tests(governor_db).items()
                                              if today - dt.timedelta(days=1) <= dt.date.fromisoformat(d) <= today + dt.timedelta(days=1)}
+                    out["governor_steps"] = governor_steps(governor_db, today - dt.timedelta(days=1),
+                                                           today + dt.timedelta(days=2))
                 except Exception as e:
                     out["governor_tests"] = {"unreadable": f"{type(e).__name__}: {e}"}
+                    out["governor_steps"] = []
                 body = json.dumps(out).encode()
             except Exception as e:  # the sensor shows the reason instead of turning unavailable
                 body = json.dumps({"missing": f"the shadow record cannot be read: {type(e).__name__}: {e}",

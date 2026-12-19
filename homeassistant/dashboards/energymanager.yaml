@@ -599,6 +599,20 @@ views:
                   const a = entity.attributes;
                   const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
                   return rows.map(s => [new Date(s.start).getTime(), s.leaving_water_c]);
+              # The research governor's test days (change research-governor): the leaving water
+              # it holds, a gap while room heating is off; nothing on other days.
+              - entity: sensor.room_heating_plan
+                name: Research governor test, target
+                yaxis_id: lw
+                color: "#fb8c00"
+                type: line
+                curve: stepline
+                stroke_width: 3
+                show:
+                  legend_value: false
+                data_generator: |
+                  return (entity.attributes.governor_steps || []).map(s =>
+                    [new Date(s.start).getTime(), s.leaving_water_c]);
               - entity: sensor.altherma_climatecontrol_austrittswasser_temperatur
                 name: Measured (tank heating included)
                 yaxis_id: lw
