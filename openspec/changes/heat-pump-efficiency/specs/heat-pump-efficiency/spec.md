@@ -30,6 +30,14 @@ Every start of the compressor after a pause of at least 20 minutes SHALL be coun
 - **WHEN** the compressor's power drops for 10 minutes and comes back
 - **THEN** no start is counted and the run continues
 
+### Requirement: Short stops
+
+Every pause of the compressor shorter than 20 minutes between two running steps SHALL be counted per day as a short stop, if its power is measured throughout and no tank heating is reported from the step before it to the step after it; the daily COP points SHALL be coloured by it.
+
+#### Scenario: A mild day (principal, 2026-12-19)
+- **WHEN** on 2026-12-15, at 10 °C outdoors, the compressor runs at about 0.7 kW and stops for 5–15 minutes 75 times
+- **THEN** the day shows 75 short stops and no cycling start, and its COP point is coloured by the 75 stops
+
 ### Requirement: The cost of a start
 
 The COP in each 5 minutes of the two hours after a start of room heating SHALL be shown relative to steady running, with the extra electricity per start in kWh and € at the import price, and the number of starts it rests on.

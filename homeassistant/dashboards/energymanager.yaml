@@ -704,16 +704,16 @@ views:
                 y: $ex getFromConfig("entities.0.customdata").map(d => d.cop)
                 marker:
                   size: 11
-                  color: $ex getFromConfig("entities.0.customdata").map(d => d.starts_cycling)
+                  color: $ex getFromConfig("entities.0.customdata").map(d => d.short_stops)
                   colorscale: [[0, "#1e88e5"], [1, "#e53935"]]
                   cmin: 0
-                  cmax: 10
-                  colorbar: {title: {text: cycling starts}, thickness: 10}
+                  cmax: 80
+                  colorbar: {title: {text: short stops}, thickness: 10}
                 hovertemplate: |-
                   <b>%{customdata.date}</b><br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
                   heat %{customdata.heat_kwh} kWh, electricity %{customdata.electricity_kwh:.1f} kWh (panel %{customdata.panel_electricity_kwh})<br>
                   data book: full load %{customdata.cop_full_load}, part load %{customdata.cop_part_load}; model %{customdata.cop_model}<br>
-                  starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<extra></extra>
+                  short stops %{customdata.short_stops}; starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<extra></extra>
               - entity: ""
                 name: Panel's own COP (heat / panel electricity)
                 type: scatter
@@ -780,16 +780,25 @@ views:
                 hoverinfo: skip
 
           - type: custom:plotly-graph
-            title: Compressor starts per day, by cause
+            title: Compressor starts per day, by cause, and short stops
             raw_plotly_config: true
             layout:
               height: 320
-              margin: {l: 60, r: 20, t: 10, b: 50}
+              margin: {l: 60, r: 60, t: 10, b: 50}
               barmode: stack
               legend: {orientation: h, x: 0, y: 1.15}
               xaxis: {type: date}
-              yaxis: {title: {text: Starts per day}}
+              yaxis: {title: {text: Starts per day (after 20 min or more off)}}
+              yaxis2: {title: {text: Short stops per day (under 20 min)}, overlaying: y, side: right, rangemode: tozero, showgrid: false}
             entities:
+              - entity: ""
+                name: Short stops (under 20 min, right axis)
+                type: scatter
+                mode: lines+markers
+                yaxis: y2
+                line: {color: "#212121"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.short_stops)
               - entity: ""
                 name: Cycling (room heating on its own)
                 type: bar

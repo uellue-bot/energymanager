@@ -11,3 +11,7 @@
 ## 3. Hallway test (deferred)
 
 - [ ] 3.1 Deferred by the principal on 2026-11-28 until beyond a one-off research deployment.
+
+## 4. Short stops (principal, 2026-12-19)
+
+- [ ] 4.1 Count pauses under 20 minutes per day, colour the COP points by them, and show them in the starts chart (`shadow/efficiency.py`, the view, README). Verify: test with the 2026-12-15 pattern; on the host, 15 December shows about 75 short stops; a screenshot by the principal.

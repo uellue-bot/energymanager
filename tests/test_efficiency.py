@@ -46,6 +46,18 @@ class Efficiency(unittest.TestCase):
         p = np.r_[np.zeros(5), np.ones(10), np.zeros(2), np.ones(5), np.zeros(unit.MIN_PAUSE_STEPS), np.ones(3)]
         self.assertEqual(efficiency.runs(p), [(5, 22), (22 + unit.MIN_PAUSE_STEPS, 25 + unit.MIN_PAUSE_STEPS)])
 
+    def test_short_stops_counted(self):
+        # as on 2026-12-15: running at about 0.7 kW, stopping for 5-15 minutes
+        p = np.r_[np.full(6, 0.7), 0, np.full(4, 0.7), 0, 0, 0, np.full(4, 0.7),
+                  np.zeros(unit.MIN_PAUSE_STEPS), np.full(3, 0.7)]
+        measured, tank = np.ones(p.size, bool), np.zeros(p.size)
+        self.assertEqual(efficiency.short_stops(p, measured, tank), [6, 11])  # the long pause is a start
+        measured[11] = False  # a pause not measured throughout is not counted
+        self.assertEqual(efficiency.short_stops(p, measured, tank), [6])
+        tank[5] = 1  # nor one at a switch to or from tank heating
+        self.assertEqual(efficiency.short_stops(p, np.ones(p.size, bool), tank), [11])
+        self.assertEqual(efficiency.short_stops(np.zeros(3), np.ones(3, bool), np.zeros(3)), [])
+
     def test_cause_of_a_start(self):  # E19: starts by cause
         n = 60
         d = {"heating_on": np.ones(n), "tank": np.zeros(n)}

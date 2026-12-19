@@ -7,9 +7,11 @@ once a day by the shadow service (shadow.py) from the same read-only stores, ser
   unit-panel-figures.csv, whole kWh) over the space-heating electricity measured by the phase
   powers; against the data book's COP and the model's (ETA x Carnot), both at the day's
   outdoor and leaving-water temperature.
-- Starts of the compressor: running after a pause of at least 20 minutes (shorter dips are
-  defrosts), by cause: after room heating was switched back on, for tank heating, or for room
-  heating on its own (cycling). Run lengths (E19).
+- Starts of the compressor: running after a pause of at least 20 minutes, by cause: after room
+  heating was switched back on, for tank heating, or for room heating on its own (cycling). Run
+  lengths (E19), shorter pauses bridged.
+- Short stops: pauses shorter than 20 minutes, counted per day. On mild days the unit cycles
+  this way at its lowest power; on cold days some of them may be defrosts.
 - COP after a start: the heat into the floors estimated as K x (measured leaving water - the
   house model's floor temperature), over the measured electricity, relative to the model's COP,
   by minutes since the start; the shortfall against later running is the cost of a start.
@@ -99,6 +101,25 @@ def runs(power_kw):
     return out
 
 
+def short_stops(power_kw, measured, tank):
+    """Short stops of the compressor: indices of the first step of each pause shorter than 20
+    minutes between two running steps, which runs() bridges. On mild days the unit stops
+    and restarts like this dozens of times a day (2026-12-15: 75 pauses of 5-15 minutes, at its
+    lowest power of about 0.7 kW in between). Only pauses whose power is measured throughout,
+    and with no tank heating from the step before to the step after."""
+    on = np.asarray(power_kw) > RUNNING_KW
+    out, first = [], None
+    for i in range(1, on.size):
+        if not on[i] and on[i - 1]:
+            first = i
+        elif on[i] and first is not None:
+            span = slice(first - 1, i + 1)
+            if i - first < unit.MIN_PAUSE_STEPS and measured[first:i].all() and not (tank[span] > 0.5).any():
+                out.append(first)
+            first = None
+    return out
+
+
 CAUSES = ("after_off", "tank", "cycling", "while_off")
 
 
@@ -149,6 +170,9 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
     by_day = {}
     for a, _, why in starts:
         by_day.setdefault(dates[a], dict.fromkeys(CAUSES, 0))[why] += 1
+    stops_by_day = {}
+    for i in short_stops(power, measured, d["tank"]):
+        stops_by_day[dates[i]] = stops_by_day.get(dates[i], 0) + 1
 
     panel = panel_days(unit_figures)
     days = []
@@ -169,6 +193,7 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
                "cop": round(heat / e, 2) if heat and e and e > 0.5 else None,
                "cop_panel": round(heat / panel_e, 2) if heat and panel_e else None,
                "run_h": round(float((m & (power > RUNNING_KW)).sum() * unit.STEP_H), 2),
+               "short_stops": stops_by_day.get(day, 0),
                **{f"starts_{c}": n for c, n in by_day.get(day, dict.fromkeys(CAUSES, 0)).items()}}
         if lw_day is not None:
             row["cop_model"] = round(float(house.cop(p["ETA"], lw_day, out_day)), 2)
