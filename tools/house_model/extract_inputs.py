@@ -82,7 +82,9 @@ def grid(ha, t0, t1):
         "outdoor_onecta": held("sensor.altherma_climatecontrol_aussentemperatur", HOLD),
         "leaving_water": held("sensor.altherma_climatecontrol_austrittswasser_temperatur", HOLD),
         "tank": held("sensor.altherma_domestichotwatertank_tanktemperatur", HOLD),
-        "heating": held("climate.altherma_leaving_water_offset", HOLD, numeric=False),
+        # the zone's climate entity; daikin_onecta v6 removed climate.altherma_leaving_water_offset,
+        # whose on/off history was the same (checked over 30 days, 2026-12-19)
+        "heating": held("climate.altherma_leaving_water_temperature", HOLD, numeric=False),
         "water_heater": held("water_heater.altherma", HOLD, numeric=False),
         "proxy_w": mean([f"sensor.rct_power_storage_consumer_power_p{i}" for i in (1, 2, 3)],
                         combine=lambda v: 3 * min(v)),
