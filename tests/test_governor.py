@@ -258,6 +258,30 @@ class TestGovernor(unittest.TestCase):
         self.run_minutes(at(11, 5, DAY - dt.timedelta(days=1)), 3, choose=choose)
         self.assertEqual(len(calls), 2)
 
+    # --- from the third review, 2026-12-19 ---------------------------------------------------
+
+    def test_dry_run_choice_then_live_is_announced(self):
+        dry = g.Governor(self.ha, self.record, TZ, curve, dry_run=True, sleep=lambda s: None, clock=lambda: 0.0)
+        dry.tick(at(10, 0, DAY - dt.timedelta(days=1)), lambda now, days: (a_test(30.0, off_h=4), None))
+        self.run_minutes(at(10, 5, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (a_test(30.0, off_h=4), None))
+        self.assertEqual(len(self.ha.notes), 2)
+        self.assertFalse(self.record.test(DAY)["dry_run"])
+
+    def test_live_test_left_heating_off_then_dry_run_stops(self):
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 1)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, dry_run=True, sleep=lambda s: None, clock=lambda: 0.0)
+        self.run_minutes(at(2, 0), 3)
+        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    def test_midnight_switch_before_the_choice(self):
+        self.put(a_test(30.0, off_h=4))
+        order = []
+        self.run_minutes(at(0, 0), 1, choose=lambda now, days: order.append(len(self.ha.calls)) or (None, "stub"))
+        self.assertEqual(order, [1])  # the off switch was made before the choice ran
+
     def test_old_record_with_one_test_per_day_replaced_while_empty(self):
         path = str(Path(self.dir.name) / "old.sqlite")
         db = sqlite3.connect(path)

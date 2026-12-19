@@ -89,15 +89,16 @@ automation:
     actions:
       - action: script.heat_pump_back_to_unit
 
-  # Watchdog for room heating left off (principal, 2026-12-19): an off window ends by 06:00
-  # at the latest, and the governor confirms its write within 15 min. If room heating is
-  # still off at 06:30 while the research governor is selected, the governor has crashed or
+  # Watchdog for room heating left off (principal, 2026-12-19): an off window lasts at most
+  # 6 hours from midnight, and the governor confirms its write within 15 min. If room heating
+  # is still off 6.5 hours after midnight (06:30; 07:30 on the day clocks go forward, 05:30
+  # when they go back) while the research governor is selected, the governor has crashed or
   # stopped without switching it on. This only notifies; switching on is the person's call.
   - id: energymanager_heating_left_off
     alias: Heat pump room heating left off by the research governor
     triggers:
-      - trigger: time
-        at: "06:30:00"
+      - trigger: template
+        value_template: "{{ (now() - today_at('00:00')).total_seconds() >= 6.5 * 3600 }}"
     conditions:
       - condition: state
         entity_id: input_select.heat_pump_control
@@ -110,7 +111,7 @@ automation:
         data:
           title: Heat pump governor
           message: >-
-            Room heating is still off at 06:30 while the research governor is selected.
+            Room heating is still off 6.5 hours after midnight while the research governor is selected.
             Tap Back to the unit to switch it on, or switch it on in the Onecta app.
           data:
             actions:

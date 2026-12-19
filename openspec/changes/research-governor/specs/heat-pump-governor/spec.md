@@ -79,7 +79,7 @@ When a write fails, its result cannot be confirmed, an input it needs is missing
 - **THEN** room heating stays off until the principal switches it on in the Onecta app; nothing in the project prevents this
 
 #### Scenario: The governor's service crashes during an off window (principal, 2026-12-19)
-- **WHEN** room heating is still off at 06:30 while the research governor is selected
+- **WHEN** room heating is still off 6.5 hours after local midnight while the research governor is selected
 - **THEN** Home Assistant notifies the principal with the "back to the unit" button, and switches nothing itself
 
 ### Requirement: The record

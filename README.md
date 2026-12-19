@@ -384,7 +384,7 @@ The governor writes to the heat pump: it puts room heating into operating points
 
 Every notification of the governor has a button **Back to the unit**, which does the same as selecting the unit's own control. Both run in Home Assistant (script `script.heat_pump_back_to_unit`), so they work while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00).
 
-If room heating is still off at 06:30 while the research governor is selected, Home Assistant sends a notification with the same button: an off window ends by 06:00, so the governor has crashed or stopped without switching heating back on. It does not switch heating on by itself. If the PC itself is down, nothing notifies.
+If room heating is still off 6.5 hours after midnight (06:30, or 07:30 on the day the clocks go forward) while the research governor is selected, Home Assistant sends a notification with the same button: an off window lasts at most 6 hours, so the governor has crashed or stopped without switching heating back on. It also fires when room heating is off for the season while the research governor stays selected. It does not switch heating on by itself. If the PC itself is down, nothing notifies.
 
 ### What a test is
 

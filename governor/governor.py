@@ -372,15 +372,21 @@ class Governor:
             self.just_resumed = self.choose_now = True
         self.resumed_at = selected_at
         try:
+            # today's test first: at 00:00 its switch must not wait for the choice's model run
+            if test and test["dry_run"] == self.dry_run:  # a test is held in the mode it was chosen in
+                self.hold(test, local, shift_now, heating)
+            elif test and self.dry_run and self.record.conn.execute(
+                    "SELECT value FROM write WHERE day = ? AND entity = ? AND result = 'done'"
+                    " ORDER BY rowid DESC LIMIT 1", (today.isoformat(), writer.HEATING)).fetchone() == ("off",):
+                # a live test left room heating off, and the service now runs as a dry run
+                raise writer.Stop("the service runs as a dry run now, and today's live test switched room heating off")
+            self.just_resumed = False
             day = today + dt.timedelta(days=1)
             chosen = self.record.chosen_at(day)
             evening = dt.datetime.combine(today, CHOOSE_AT, self.tz)
             if (self.choose_now or chosen is None or (local >= evening and chosen < evening)) \
                     and (self.choose_after is None or now >= self.choose_after):
                 self.decide(day, choose_fn)
-            if test and test["dry_run"] == self.dry_run:  # a test is held in the mode it was chosen in
-                self.hold(test, local, shift_now, heating)
-            self.just_resumed = False
             self.finish_yesterday(today)
         except writer.Deselected:
             pass  # the selector changed just before a write: the next pass records it
@@ -405,7 +411,8 @@ class Governor:
                 self.notify(f"No test on {day:%a %d %b} after all: {reason}.")
             return
         self.record.add_test(day, self.now, result, self.dry_run)
-        if before and (before["leaving_water_c"], before["off_h"]) == (result["leaving_water_c"], result["off_h"]):
+        if before and (before["leaving_water_c"], before["off_h"], before["dry_run"]) == \
+                (result["leaving_water_c"], result["off_h"], self.dry_run):  # from dry run to live is news
             return
         window = f" with room heating off from 00:00 for {result['off_h']} h" if result["off_h"] else ""
         self.notify(f"Test on {day:%a %d %b}: leaving water {result['leaving_water_c']:.0f} °C{window}"
