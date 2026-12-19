@@ -2,7 +2,7 @@
 
 ## 1. Premises
 
-- [ ] 1.1 The principal confirms the upper comfort limit for choosing a test (design decision 8; proposed 22 °C). Verify: the answer recorded in `design/requirements.md` S4a.
+- [x] 1.1 The principal confirms the upper comfort limit for choosing a test (design decision 8). Done: 23 °C (principal, 2026-12-19), recorded in `design/requirements.md` S4a.
 
 ## 2. Home Assistant
 
