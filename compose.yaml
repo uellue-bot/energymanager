@@ -2,7 +2,7 @@ name: energymanager
 
 services:
   homeassistant:
-    image: ghcr.io/home-assistant/home-assistant:2026.11.2
+    image: ghcr.io/home-assistant/home-assistant:2026.12.2
     restart: unless-stopped
     # Host networking: reaches the inverter on the home network and the archive
     # on 127.0.0.1 (design D1). The web interface is on port 8123.
