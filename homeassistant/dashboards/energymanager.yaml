@@ -783,13 +783,13 @@ views:
             title: Compressor starts per day, by cause, and short stops
             raw_plotly_config: true
             layout:
-              height: 320
+              height: 420
               margin: {l: 60, r: 60, t: 10, b: 50}
               barmode: stack
-              legend: {orientation: h, x: 0, y: 1.15}
+              legend: {orientation: h, x: 0, y: -0.15, yanchor: top}
               xaxis: {type: date}
-              yaxis: {title: {text: Starts per day (after 20 min or more off)}}
-              yaxis2: {title: {text: Short stops per day (under 20 min)}, overlaying: y, side: right, rangemode: tozero, showgrid: false}
+              yaxis: {title: {text: Starts per day (after 20 min or more off)}, dtick: 1, rangemode: tozero}
+              yaxis2: {title: {text: Short stops per day (under 20 min)}, overlaying: y, side: right, rangemode: tozero, showgrid: false, dtick: 20}
             entities:
               - entity: ""
                 name: Short stops (under 20 min, right axis)
@@ -832,7 +832,7 @@ views:
               margin: {l: 60, r: 20, t: 10, b: 50}
               showlegend: false
               xaxis: {type: date}
-              yaxis: {type: log, title: {text: Run length (hours, log scale)}}
+              yaxis: {type: log, title: {text: Run length (hours, log scale)}, tickvals: [0.5, 1, 2, 5, 10, 20, 50, 100, 200]}
             entities:
               - entity: ""
                 type: scatter
