@@ -2,6 +2,8 @@
 
 Terms as this project uses them. Where the field has an established term, it is used and its source named; Home Assistant's entity model is the vocabulary for entities (requirements 2.12).
 
+- **Governor**: the part of the control (requirements S4a) that puts the heat pump into a wanted operating point and changes it only as much as needed to keep the limits (leaving water, rate of change, writes per day); after the reference governor of constrained control (Gilbert and Kolmanovsky). Here it runs operating-point tests.
+- **Operating-point test**: one local day on which the governor holds a chosen leaving water, with or without an off window, to measure the heat pump there; it counts with the weather it got.
 - **Solar headroom**: the extra energy that can be used within a time window without more grid import, given the plan for battery and heat pump; in kWh per window (the next hour, in 15 min steps). It is the marginal figure: it counts energy the battery could forgo now and still recharge later. No established term exists; chosen by the principal on 2026-11-23 (issue uellue-bot/energymanager#12). Not "PV surplus", which in the field means power exported right now, and not "free energy", a fixed term in thermodynamics.
 - **Energy signature**: the heat a building needs per period plotted over outdoor temperature; here from the heat pump's own figures. Used as the weather-normalised baseline (requirements S4).
 - **Control strategy**: what decides the heat pump's settings over time: the baseline, or a version of the optimizer. Its results are either actual (it ran) or simulated (run on recorded data). Used to compare strategies (requirements S4, E20).
