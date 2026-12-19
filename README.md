@@ -384,6 +384,8 @@ The governor writes to the heat pump: it puts room heating into operating points
 
 Every notification of the governor has a button **Back to the unit**, which does the same as selecting the unit's own control. Both run in Home Assistant (script `script.heat_pump_back_to_unit`), so they work while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00).
 
+If room heating is still off at 06:30 while the research governor is selected, Home Assistant sends a notification with the same button: an off window ends by 06:00, so the governor has crashed or stopped without switching heating back on. It does not switch heating on by itself. If the PC itself is down, nothing notifies.
+
 ### What a test is
 
 The governor decides whether tomorrow is a test day when it starts, when it is selected, whenever tomorrow has no decision yet, and once more at 18:30 with the evening's forecasts; the newest decision counts. A day qualifies when the temperature forecast gives a daily mean of 5–12 °C. The points are leaving water 28, 30 or 32 °C, each with or without room heating off from 00:00 for 3 to 6 hours. The house model runs each point from the house's current state, as the room heating plan does; a point qualifies if the dining room stays above the comfort edge (19.2 °C by day, 2 K lower 21:30–05:30) and at or below 23 °C. With an off window, it takes the longest that qualifies. Among the qualifying points it takes the one with the fewest test days so far. A notification announces the test, and again only when a later decision changes it.

@@ -78,6 +78,10 @@ When a write fails, its result cannot be confirmed, an input it needs is missing
 - **WHEN** the host stops during an off window
 - **THEN** room heating stays off until the principal switches it on in the Onecta app; nothing in the project prevents this
 
+#### Scenario: The governor's service crashes during an off window (principal, 2026-12-19)
+- **WHEN** room heating is still off at 06:30 while the research governor is selected
+- **THEN** Home Assistant notifies the principal with the "back to the unit" button, and switches nothing itself
+
 ### Requirement: The record
 
 The governor SHALL keep for every test: the chosen point, its forecast and the model's prediction, every write with its time, value and result, and whether the test finished or was cut short, when and by what. The efficiency view SHALL show each test day's operating point next to the day's measured outdoor and leaving-water temperatures, electricity and, once the panel figures hold it, COP; the room heating plan's view SHALL mark test days.
