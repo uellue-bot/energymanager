@@ -219,13 +219,17 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
             db.execute("CREATE TABLE test (day TEXT, chosen_at TEXT, leaving_water_c REAL, off_h INT,"
                        " forecast_mean_c REAL, plan TEXT, dry_run INT)")
             db.execute("CREATE TABLE event (time TEXT, day TEXT, kind TEXT, detail TEXT)")
-            db.execute("INSERT INTO test VALUES ('2026-12-21', '', 30.0, 4, 10.0, ?, 0)",
+            # a choice replaced by a newer one, and one replaced by "no test"
+            db.execute("INSERT INTO test VALUES ('2026-12-21', '2026-12-20T09:00:00Z', 28.0, 0, 10.0, '{\"steps\": []}', 0)")
+            db.execute("INSERT INTO test VALUES ('2026-12-24', '2026-12-23T09:00:00Z', 28.0, 0, 10.0, '{}', 0)")
+            db.execute("INSERT INTO event VALUES ('2026-12-23T17:30:00Z', '2026-12-24', 'no test', NULL)")
+            db.execute("INSERT INTO test VALUES ('2026-12-21', '2026-12-20T17:30:00Z', 30.0, 4, 10.0, ?, 0)",
                        (json.dumps({"steps": [{"start": "2026-12-20T23:00:00Z", "on": 0, "leaving_water_c": None,
                                                "dining_c": 19.8},
                                               {"start": "2026-12-21T03:00:00Z", "on": 1, "leaving_water_c": 30.0,
                                                "dining_c": 18.9}]}),))
-            db.execute("INSERT INTO test VALUES ('2026-12-22', '', 28.0, 0, 9.0, '{}', 0)")
-            db.execute("INSERT INTO test VALUES ('2026-12-23', '', 32.0, 3, 9.0, '{}', 1)")
+            db.execute("INSERT INTO test VALUES ('2026-12-22', '2026-12-21T17:30:00Z', 28.0, 0, 9.0, '{}', 0)")
+            db.execute("INSERT INTO test VALUES ('2026-12-23', '2026-12-22T17:30:00Z', 32.0, 3, 9.0, '{}', 1)")
             db.execute("INSERT INTO event VALUES ('', '2026-12-21', 'finished', NULL)")
             db.execute("INSERT INTO event VALUES ('', '2026-12-22', 'cut short', NULL)")
             db.commit()

@@ -3,8 +3,10 @@ into operating points the record lacks, one local day at a time, and keeps a rec
 
     python3 governor.py
 
-- At 18:30 local it chooses whether tomorrow is a test day and at which point: leaving water
-  28, 30 or 32 °C, with or without an off window from 00:00 (design decision 8).
+- It chooses whether tomorrow is a test day and at which point: leaving water 28, 30 or
+  32 °C, with or without an off window from 00:00 (design decision 8). It chooses when it
+  starts, when it is selected, when tomorrow has no choice yet, and once more at 18:30 with
+  the evening's forecasts; the newest choice counts (design decision 15).
 - On a test day it holds the point through the shift and switches room heating off and on
   (design decisions 5, 6, 7). writer.py makes every write and checks the limits.
 - Any failure, and any change it did not make, stops it until the principal selects it again;
@@ -45,6 +47,7 @@ OFF_LENGTHS_H = (6, 5, 4, 3)        # the longest the model allows, from 00:00
 QUALIFY_C = (5.0, 12.0)             # the forecast daily mean outdoors
 TOO_WARM_C = 23.0                   # on the model's dining-room value (principal, 2026-12-19)
 CHOOSE_AT = dt.time(18, 30)         # after the evening's forecasts and the hour's headroom record
+CHOOSE_RETRY = dt.timedelta(minutes=10)  # after a choice failed for a missing input
 SCHEDULE_WINDOW = dt.timedelta(minutes=30)  # after a step of the unit's schedule its change may show
 WRITES_PER_WINDOW = 2
 HOLD_FOR = dt.timedelta(minutes=30)  # a new shift is written once it has been needed this long
@@ -61,7 +64,7 @@ SCHEDULE = {0: -2.0, 10: 0.0, 11: 3.0, 15: 1.0, 18: 0.0, 22: -1.0}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS selection (time TEXT NOT NULL, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS test (
-    day TEXT PRIMARY KEY,           -- local date of the test day
+    day TEXT NOT NULL,              -- local date of the test day; the newest choice counts (CURRENT)
     chosen_at TEXT NOT NULL,        -- UTC, ISO 8601
     leaving_water_c REAL NOT NULL,
     off_h INTEGER NOT NULL,         -- 0: no off window; else hours from 00:00
@@ -76,6 +79,12 @@ CREATE TABLE IF NOT EXISTS event (
 """
 
 
+# The tests that count: per day the newest row, unless a newer "no test" replaced it. The same
+# query is in shadow.py (governor_tests, governor_steps).
+CURRENT = ("SELECT * FROM test t WHERE rowid = (SELECT max(rowid) FROM test WHERE day = t.day) AND chosen_at >"
+           " coalesce((SELECT max(time) FROM event WHERE kind = 'no test' AND day = t.day), '')")
+
+
 def iso(t):
     return t.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -85,6 +94,13 @@ class Record:
 
     def __init__(self, path, tz):
         self.conn = sqlite3.connect(path)
+        # A record from before design decision 15 has one test per day (day the primary key):
+        # replaced while empty, refused otherwise.
+        if any(col[1] == "day" and col[5] for col in self.conn.execute("PRAGMA table_info(test)")):
+            if self.conn.execute("SELECT count(*) FROM test").fetchone()[0]:
+                raise RuntimeError(f"{path}: table test has one row per day and holds tests; migrate it by hand")
+            with self.conn:
+                self.conn.execute("DROP TABLE test")
         self.conn.executescript(SCHEMA)
         self.tz = tz
 
@@ -132,23 +148,26 @@ class Record:
         return bool(wrote) and not broken
 
     def test(self, day):
-        row = self.conn.execute("SELECT day, chosen_at, leaving_water_c, off_h, forecast_mean_c, plan, dry_run FROM test"
-                                " WHERE day = ?", (day.isoformat(),)).fetchone()
+        """The test that counts for day (the newest choice), or None."""
+        row = self.conn.execute("SELECT day, chosen_at, leaving_water_c, off_h, forecast_mean_c, plan, dry_run"
+                                f" FROM ({CURRENT}) WHERE day = ?", (day.isoformat(),)).fetchone()
         if row is None:
             return None
         return {"day": row[0], "chosen_at": row[1], "leaving_water_c": row[2], "off_h": row[3],
                 "forecast_mean_c": row[4], **json.loads(row[5]), "dry_run": bool(row[6])}
 
-    def decided(self, day):
-        """Whether the choice for day was made (a test, or a recorded reason for none)."""
-        return self.test(day) is not None or self.conn.execute(
-            "SELECT 1 FROM event WHERE kind = 'no test' AND day = ?", (day.isoformat(),)).fetchone() is not None
+    def chosen_at(self, day):
+        """When the newest choice for day (a test, or a recorded reason for none) was made, or None."""
+        row = self.conn.execute("SELECT max(t) FROM (SELECT chosen_at AS t FROM test WHERE day = ?"
+                                " UNION ALL SELECT time FROM event WHERE kind = 'no test' AND day = ?)",
+                                (day.isoformat(), day.isoformat())).fetchone()
+        return None if row[0] is None else dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
 
     def test_days(self):
         """Finished test days so far per operating point (leaving water, with off window); dry
         runs and tests stopped or cut short do not count."""
         out = {}
-        for lw, off in self.conn.execute("SELECT leaving_water_c, off_h FROM test WHERE dry_run = 0 AND day IN"
+        for lw, off in self.conn.execute(f"SELECT leaving_water_c, off_h FROM ({CURRENT}) WHERE dry_run = 0 AND day IN"
                                          " (SELECT day FROM event WHERE kind = 'finished')"):
             out[(lw, off > 0)] = out.get((lw, off > 0), 0) + 1
         return out
@@ -273,6 +292,8 @@ class Governor:
         self.window_writes = {}         # schedule step -> writes in its window
         self.outdoor = []               # (time, °C) over the last OUTDOOR_MEAN
         self.finished = set()
+        self.choose_now = True          # choose for tomorrow: at the start and at each selection
+        self.choose_after = None        # a failed choice is tried again from then
 
     def still_selected(self):
         """Read just before each write: is the research governor still selected? A failed read
@@ -344,16 +365,19 @@ class Governor:
             if self.stamp == self.stop_stamp or selected_at <= self.stopped_at:
                 return
             self.stopped_at = self.stop_stamp = None
-            self.just_resumed = True
+            self.just_resumed = self.choose_now = True
             self.record.event(now, "resumed", {"selected_at": iso(selected_at)}, today.isoformat())
         if self.resumed_at is not None and self.resumed_at != selected_at:
-            self.just_resumed = True  # selected anew while running; not after a start of the service
+            # selected anew while running; not after a start of the service
+            self.just_resumed = self.choose_now = True
         self.resumed_at = selected_at
         try:
-            if local.time() >= CHOOSE_AT:
-                day = today + dt.timedelta(days=1)
-                if not self.record.decided(day):
-                    self.decide(day, choose_fn)
+            day = today + dt.timedelta(days=1)
+            chosen = self.record.chosen_at(day)
+            evening = dt.datetime.combine(today, CHOOSE_AT, self.tz)
+            if (self.choose_now or chosen is None or (local >= evening and chosen < evening)) \
+                    and (self.choose_after is None or now >= self.choose_after):
+                self.decide(day, choose_fn)
             if test and test["dry_run"] == self.dry_run:  # a test is held in the mode it was chosen in
                 self.hold(test, local, shift_now, heating)
             self.just_resumed = False
@@ -364,14 +388,25 @@ class Governor:
             self.stop(str(e))
 
     def decide(self, day, choose_fn):
+        """Choose for day; the new choice replaces an earlier one. Notifies only when the test
+        changes. A choice that fails (a missing forecast or input) is tried again after
+        CHOOSE_RETRY and records no decision."""
         try:
             result, reason = choose_fn(self.now, self.record.test_days())
-        except Exception as e:  # a missing forecast or input: no test that day
-            result, reason = None, f"no choice possible: {type(e).__name__}: {e}"
+        except Exception as e:
+            self.record.event(self.now, "choice failed", {"error": f"{type(e).__name__}: {e}"}, day.isoformat())
+            self.choose_after = self.now + CHOOSE_RETRY
+            return
+        self.choose_now, self.choose_after = False, None
+        before = self.record.test(day)
         if result is None:
             self.record.event(self.now, "no test", {"reason": reason}, day.isoformat())
+            if before:
+                self.notify(f"No test on {day:%a %d %b} after all: {reason}.")
             return
         self.record.add_test(day, self.now, result, self.dry_run)
+        if before and (before["leaving_water_c"], before["off_h"]) == (result["leaving_water_c"], result["off_h"]):
+            return
         window = f" with room heating off from 00:00 for {result['off_h']} h" if result["off_h"] else ""
         self.notify(f"Test on {day:%a %d %b}: leaving water {result['leaving_water_c']:.0f} °C{window}"
                     f" (forecast {result['forecast_mean_c']:.1f} °C).")

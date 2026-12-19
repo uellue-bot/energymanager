@@ -338,9 +338,15 @@ def governor_tests(path):
             "SELECT day, kind FROM event WHERE kind IN ('finished', 'stopped', 'cut short') ORDER BY rowid")}
         return {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") + (" (dry run)" if dry else "") +
                      ("" if ends.get(day) == "finished" else f" ({ends.get(day, 'planned or running')})")
-                for day, lw, off, dry in conn.execute("SELECT day, leaving_water_c, off_h, dry_run FROM test")}
+                for day, lw, off, dry in conn.execute(f"SELECT day, leaving_water_c, off_h, dry_run FROM ({GOVERNOR_CURRENT})")}
     finally:
         conn.close()
+
+
+# The tests that count: per day the newest choice, unless a newer "no test" replaced it
+# (the same query as CURRENT in governor/governor.py).
+GOVERNOR_CURRENT = ("SELECT * FROM test t WHERE rowid = (SELECT max(rowid) FROM test WHERE day = t.day) AND chosen_at >"
+                    " coalesce((SELECT max(time) FROM event WHERE kind = 'no test' AND day = t.day), '')")
 
 
 def governor_steps(path, first, last):
@@ -352,7 +358,7 @@ def governor_steps(path, first, last):
     conn = ro(path)
     try:
         out = []
-        for (body,) in conn.execute("SELECT plan FROM test WHERE day >= ? AND day <= ? ORDER BY day",
+        for (body,) in conn.execute(f"SELECT plan FROM ({GOVERNOR_CURRENT}) WHERE day >= ? AND day <= ? ORDER BY day",
                                     (first.isoformat(), last.isoformat())):
             out += [{"start": s["start"], "leaving_water_c": s["leaving_water_c"], "dining_c": s.get("dining_c")}
                     for s in json.loads(body)["steps"]]

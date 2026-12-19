@@ -7,6 +7,7 @@ in the shadow image)."""
 import datetime as dt
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -206,6 +207,69 @@ class TestGovernor(unittest.TestCase):
                          choose=lambda now, days: calls.append(now) or (None, "forecast 2.0 °C"))
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.events("no test"), [{"reason": "forecast 2.0 °C"}])
+
+    # --- choosing at once (design decision 15, principal 2026-12-19) -------------------------
+
+    def test_chooses_at_start_and_again_at_1830(self):
+        calls, chosen = [], a_test(28.0, off_h=5)
+        choose = lambda now, days: calls.append(now) or (chosen, None)
+        self.run_minutes(at(10, 0, DAY - dt.timedelta(days=1)), 3, choose=choose)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.record.test(DAY)["off_h"], 5)
+        self.run_minutes(at(18, 29, DAY - dt.timedelta(days=1)), 3, choose=choose)
+        self.assertEqual(len(calls), 2)  # once more with the evening's forecasts
+        self.assertEqual(len(self.ha.notes), 1)  # the same test: announced once
+
+    def test_newer_choice_replaces_and_is_announced(self):
+        self.run_minutes(at(10, 0, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (a_test(28.0), None))
+        self.run_minutes(at(18, 30, DAY - dt.timedelta(days=1)), 1,
+                         choose=lambda now, days: (a_test(32.0, off_h=3), None))
+        self.assertEqual((self.record.test(DAY)["leaving_water_c"], self.record.test(DAY)["off_h"]), (32.0, 3))
+        self.assertEqual(len(self.ha.notes), 2)
+
+    def test_no_test_replaces_a_test(self):
+        self.run_minutes(at(10, 0, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (a_test(28.0), None))
+        self.run_minutes(at(18, 30, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (None, "forecast 2.0 °C"))
+        self.assertIsNone(self.record.test(DAY))
+        self.assertIn("after all", self.ha.notes[-1])
+
+    def test_failed_choice_retried_after_10_min(self):
+        calls = []
+
+        def choose(now, days):
+            calls.append(now)
+            if len(calls) == 1:
+                raise FileNotFoundError("forecast archive")
+            return a_test(30.0), None
+        self.run_minutes(at(10, 0, DAY - dt.timedelta(days=1)), 12, choose=choose)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1] - calls[0], g.CHOOSE_RETRY)
+        self.assertEqual(self.events("no test"), [])
+        self.assertEqual(len(self.events("choice failed")), 1)
+        self.assertIsNotNone(self.record.test(DAY))
+
+    def test_selection_chooses_again(self):
+        calls = []
+        choose = lambda now, days: calls.append(now) or (None, "stub")
+        self.run_minutes(at(10, 0, DAY - dt.timedelta(days=1)), 1, choose=choose)
+        self.ha.select(g.UNIT, at(11, 0, DAY - dt.timedelta(days=1)))
+        self.run_minutes(at(11, 0, DAY - dt.timedelta(days=1)), 1, choose=choose)
+        self.ha.select(g.RESEARCH, at(11, 5, DAY - dt.timedelta(days=1)))
+        self.run_minutes(at(11, 5, DAY - dt.timedelta(days=1)), 3, choose=choose)
+        self.assertEqual(len(calls), 2)
+
+    def test_old_record_with_one_test_per_day_replaced_while_empty(self):
+        path = str(Path(self.dir.name) / "old.sqlite")
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE test (day TEXT PRIMARY KEY, chosen_at TEXT NOT NULL, leaving_water_c REAL NOT NULL,"
+                   " off_h INTEGER NOT NULL, forecast_mean_c REAL NOT NULL, plan TEXT NOT NULL, dry_run INTEGER NOT NULL)")
+        db.commit()
+        db.close()
+        rec = g.Record(path, TZ)
+        rec.add_test(DAY, at(10, 0), a_test(28.0), False)
+        rec.add_test(DAY, at(18, 30), a_test(30.0), False)
+        self.assertEqual(rec.test(DAY)["leaving_water_c"], 30.0)
+        rec.conn.close()
 
     def test_finished_recorded(self):
         self.put(a_test(30.0))
