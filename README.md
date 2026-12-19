@@ -367,12 +367,44 @@ The view "Heat pump efficiency" shows how efficiently the heat pump heats the ro
 - **Compressor starts per day,** by cause: cycling (room heating on its own), the first start after room heating was switched back on, for tank heating, and while room heating was off without tank heating. A start follows at least 20 minutes off. Shorter pauses are counted as short stops, a line of their own on the right axis: on mild days the unit, running at its lowest power of about 0.7 kW, stops for 5–15 minutes dozens of times a day (75 times on 15 December 2026). On cold days some short stops may be defrosts.
 - **Run lengths:** one point per run of the compressor, at its start, with its length on a log scale and coloured by the cause of its start. An open circle is a run that began before the period or was still going at its end. Cycling would show as many short runs. Switching between room and tank heating does not stop the compressor and is no start.
 
-The heat comes only from the panel: daily figures for space heating, read from photos of its week chart into `<EM_DATA_DIR>/unit/unit-panel-figures.csv` (rows with `resolution` = `day`; rows noted "partial" are left out). Photograph it at least weekly, since the chart keeps only this week and last.
+The heat comes only from the panel: daily figures for space heating, read from photos of its week chart into `<EM_DATA_DIR>/unit/unit-panel-figures.csv` (rows with `resolution` = `day`; rows noted "partial" are left out). Photograph it at least weekly, since the chart keeps only this week and last. A notification reminds you on Sunday at 19:00, and every evening once the newest complete day is more than 7 days old. Days of a governor test are marked with their operating point (a diamond with a label).
 
 How far to trust it:
 - **Data book:** the points are at 35 °C leaving water and are moved to the actual one by the ratio of Carnot COPs. The part-load points are for another indoor unit of the same outdoor unit, and Daikin declares no loss from cycling there (`design/research/heat-pump-model.md`).
 - **After a start,** the heat is estimated by the house model, K × (leaving water − floor). Heat that first warms the water in the pipes is not counted, so the cost per start is an upper estimate. With few starts it has wide error bars.
 - **The model's COP** uses a provisional ETA until the re-test from 2026-12-19.
+
+## Heat pump governor
+
+The governor writes to the heat pump: it puts room heating into operating points the record lacks, so that their efficiency can be measured. It is the only part of the project that writes to a device. What controls the heat pump is chosen on the view "Room heating plan", card "Heat pump control":
+
+- **Unit's own control:** nothing is written; the unit runs its heating curve and daily shift schedule. This is the setting after installation.
+- **Research governor:** on mild days it runs tests, one local day each.
+- **Money-saving governor:** not available yet; selecting it writes nothing.
+
+**Back to the unit** (the button on the card, and in every notification of the governor) switches room heating on, sets the shift to 0 and selects the unit's own control. It runs in Home Assistant, so it works while the governor is stopped. The unit's schedule takes over the shift at its next step (00:00, 10:00, 11:00, 15:00, 18:00, 22:00). Selecting the unit's own control by hand does the same.
+
+### What a test is
+
+At 18:30 the governor decides whether tomorrow is a test day. A day qualifies when the temperature forecast gives a daily mean of 5–12 °C. The points are leaving water 28, 30 or 32 °C, each with or without room heating off from 00:00 for 3 to 6 hours. The house model runs each point from the house's current state, as the room heating plan does; a point qualifies if the dining room stays above the comfort edge (19.2 °C by day, 2 K lower 21:30–05:30) and at or below 23 °C. With an off window, it takes the longest that qualifies. Among the qualifying points it takes the one with the fewest test days so far. A notification announces the test.
+
+On the test day it holds the leaving water through the shift: the point minus the heating curve's value at the unit's outdoor temperature, in whole degrees. It writes a new shift once the needed one has differed for 30 minutes, and again after each step of the unit's schedule, which overwrites the shift. After an off window the leaving water first stays at most 10 °C above the floor for 2 hours (the screed's limit). A test goes ahead whatever weather comes and counts with the weather it got.
+
+### When it stops
+
+It plans with about 15 writes a day (Onecta allows 200 calls a day, the integration's reads included) and never makes more than 40. It stops, notifies you once and writes nothing more until you select the research governor again, when:
+- a write fails or the entity does not show the value within 15 minutes;
+- the 41st write of the day would be needed;
+- Home Assistant or one of its values is unavailable for 15 minutes;
+- the shift or room heating changes in a way it did not write (outside the 30 minutes after a step of the schedule): that is you, in the Onecta app, and it does not write over it.
+
+It does not try to repair anything. Room heating may then be off: switch it on in the Onecta app, or press "Back to the unit". If the host itself fails during an off window, no notification comes and room heating stays off until switched on.
+
+### Record and dry run
+
+Every test, every write and every stop is kept in `<EM_DATA_DIR>/governor/governor.sqlite` (tables `test`, `write`, `event`, `selection`). `EM_GOVERNOR_DRY_RUN` in `.env` is `1` unless set otherwise: the governor then records the writes it would make and makes none. Set it to `0` only after reading a dry run's record (`sqlite3 <EM_DATA_DIR>/governor/governor.sqlite 'SELECT * FROM write'`).
+
+Setup: `mkdir -p "<EM_DATA_DIR>/governor"`, owned by uid 1000 as for the shadow service. It uses `HA_TOKEN` from `.env`. Check: `docker compose logs governor` shows `governor: started (dry run)`.
 
 ## Comfort votes
 

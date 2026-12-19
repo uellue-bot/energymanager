@@ -399,6 +399,19 @@ views:
     cards:
       - type: vertical-stack
         cards:
+          # What controls the heat pump (change research-governor, E33, E37).
+          - type: entities
+            title: Heat pump control
+            entities:
+              - entity: input_select.heat_pump_control
+                name: Controlled by
+              - entity: script.heat_pump_back_to_unit
+                name: Back to the unit (heating on, shift 0)
+                action_name: Run
+          - type: markdown
+            content: |-
+              {% set t = state_attr('sensor.room_heating_plan', 'governor_tests') or {} %}
+              {% if t %}**Governor test days:** {% for d, v in t.items() %}{{ as_datetime(d ~ 'T12:00:00').strftime('%a %d.%m.') if d != 'unreadable' else d }}: {{ v }}{{ '; ' if not loop.last }}{% endfor %}{% else %}No governor test yesterday, today or tomorrow.{% endif %}
           - type: markdown
             content: |-
               {% set s = 'sensor.room_heating_plan' %}
@@ -713,7 +726,20 @@ views:
                   <b>%{customdata.date}</b><br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
                   heat %{customdata.heat_kwh} kWh, electricity %{customdata.electricity_kwh:.1f} kWh (panel %{customdata.panel_electricity_kwh})<br>
                   data book: full load %{customdata.cop_full_load}, part load %{customdata.cop_part_load}; model %{customdata.cop_model}<br>
-                  short stops %{customdata.short_stops}; starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<extra></extra>
+                  short stops %{customdata.short_stops}; starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<br>
+                  governor test: %{customdata.test}<extra></extra>
+              - entity: ""
+                name: Governor test day (operating point in the label)
+                type: scatter
+                mode: markers+text
+                marker: {symbol: diamond-open, size: 20, color: "#212121", line: {width: 2}}
+                textposition: top center
+                customdata: >-
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.test && d.cop != null)
+                x: $ex getFromConfig("entities.1.customdata").map(d => d.outdoor_c)
+                y: $ex getFromConfig("entities.1.customdata").map(d => d.cop)
+                text: $ex getFromConfig("entities.1.customdata").map(d => d.test)
+                hoverinfo: skip
               - entity: ""
                 name: Panel's own COP (heat / panel electricity)
                 type: scatter
@@ -721,8 +747,8 @@ views:
                 marker: {symbol: circle-open, size: 9, color: "#757575"}
                 customdata: >-
                   $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel != null)
-                x: $ex getFromConfig("entities.1.customdata").map(d => d.outdoor_c)
-                y: $ex getFromConfig("entities.1.customdata").map(d => d.cop_panel)
+                x: $ex getFromConfig("entities.2.customdata").map(d => d.outdoor_c)
+                y: $ex getFromConfig("entities.2.customdata").map(d => d.cop_panel)
               - entity: ""
                 name: Data book, part load (EN 14825)
                 type: scatter

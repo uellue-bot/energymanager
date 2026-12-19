@@ -1,0 +1,86 @@
+# What controls the heat pump's room heating (requirements S4, examples E33, E37; change
+# research-governor). The governor service writes only while the research governor is
+# selected. "Back to the unit" runs here in Home Assistant, so it works while the
+# governor is stopped or down: room heating on, shift 0, the unit's own control selected.
+# The unit's daily shift schedule takes over the shift at its next step.
+
+input_select:
+  heat_pump_control:
+    name: Heat pump control
+    icon: mdi:heat-pump-outline
+    # The first option is the state after the package is first loaded: nothing is written.
+    options:
+      - "Unit's own control"
+      - "Research governor"
+      - "Money-saving governor"
+
+script:
+  heat_pump_back_to_unit:
+    alias: Back to the unit
+    icon: mdi:undo-variant
+    mode: single
+    sequence:
+      # First the selection, so that the governor writes nothing more; the writes go on
+      # if one of them fails (the cloud unreachable), and the person sees it in the app.
+      - action: input_select.select_option
+        target: {entity_id: input_select.heat_pump_control}
+        data: {option: "Unit's own control"}
+      - action: climate.set_hvac_mode
+        target: {entity_id: climate.altherma_leaving_water_temperature}
+        data: {hvac_mode: heat}
+        continue_on_error: true
+      - action: number.set_value
+        target: {entity_id: number.altherma_austrittswasser_offset}
+        data: {value: 0}
+        continue_on_error: true
+
+automation:
+  # Selecting the unit's own control by hand does the same as the button. While the
+  # script runs (it selects first), this does not fire it a second time.
+  - id: energymanager_unit_control_selected
+    alias: Heat pump back to the unit when selected
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_select.heat_pump_control
+        to: "Unit's own control"
+    conditions:
+      - condition: state
+        entity_id: script.heat_pump_back_to_unit
+        state: "off"
+    actions:
+      - action: script.heat_pump_back_to_unit
+
+  # The button in the governor's notifications (action EM_BACK_TO_UNIT).
+  - id: energymanager_back_to_unit_from_notification
+    alias: Heat pump back to the unit from a notification
+    mode: single
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data: {action: EM_BACK_TO_UNIT}
+    actions:
+      - action: script.heat_pump_back_to_unit
+
+  # Reminder to read the unit's panel figures (E35): Sunday evening, and every evening
+  # once the newest complete day is more than 7 days old (the panel's week chart shows
+  # this week and last week).
+  - id: energymanager_panel_figures_reminder
+    alias: Reminder for the heat pump's panel figures
+    triggers:
+      - trigger: time
+        at: "19:00:00"
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set newest = state_attr('sensor.heat_pump_efficiency', 'panel_newest_day') %}
+          {{ now().isoweekday() == 7 or newest is none
+             or (now().date() - strptime(newest, '%Y-%m-%d').date()).days > 7 }}
+    actions:
+      - action: notify.energymanager
+        data:
+          title: Heat pump panel figures
+          message: >-
+            {% set newest = state_attr('sensor.heat_pump_efficiency', 'panel_newest_day') %}
+            Please photograph the panel's week charts of heat and electricity.
+            Newest complete day in the record: {{ newest or 'none' }}.

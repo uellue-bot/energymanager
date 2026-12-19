@@ -80,7 +80,7 @@ When a write fails, its result cannot be confirmed, an input it needs is missing
 
 ### Requirement: The record
 
-The governor SHALL keep for every test: the chosen point and its forecast, every write with its time, value and result, the measured outdoor and leaving-water temperatures and the space-heating electricity of the day, and whether the test was cut short, when and by what. The efficiency view and the room heating plan's view SHALL mark the test days; the panel's heat of a test day SHALL show there once the panel figures hold it.
+The governor SHALL keep for every test: the chosen point, its forecast and the model's prediction, every write with its time, value and result, and whether the test finished or was cut short, when and by what. The efficiency view SHALL show each test day's operating point next to the day's measured outdoor and leaving-water temperatures, electricity and, once the panel figures hold it, COP; the room heating plan's view SHALL mark test days.
 
 #### Scenario: A finished test on the efficiency view (assumed)
 - **WHEN** a test day at 30 °C with an off window has its panel figures

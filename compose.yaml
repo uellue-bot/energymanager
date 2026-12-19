@@ -66,6 +66,7 @@ services:
       EM_COLLECTOR_DB: /collector/collector.sqlite
       EM_SHADOW_DB: /data/shadow.sqlite
       EM_UNIT_FIGURES: /unit/unit-panel-figures.csv
+      EM_GOVERNOR_DB: /governor/governor.sqlite
       EM_SHADOW_PORT: ${EM_SHADOW_PORT:-8767}
       TZ: Europe/Berlin
     volumes:
@@ -77,6 +78,38 @@ services:
       - ${EM_DATA_DIR:?set in .env}/collector:/collector:ro
       # The unit's panel figures (README, "Heat pump efficiency").
       - ${EM_DATA_DIR:?set in .env}/unit:/unit:ro
+      # The research governor's record, for its test days on the views.
+      - ${EM_DATA_DIR:?set in .env}/governor:/governor:ro
+
+  # The research governor (change research-governor; README, "Heat pump governor"): the only
+  # service that writes to the heat pump, through Home Assistant, and only while Home
+  # Assistant's selector "Heat pump control" is at "Research governor". Reads the same
+  # stores as the shadow service, read-only; writes its own record.
+  governor:
+    build:
+      context: .
+      dockerfile: shadow/Dockerfile
+    command: ["python3", "-I", "/app/governor/governor.py"]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      EM_HA_DB: /ha/home-assistant_v2.db
+      EM_ARCHIVE_DB: /forecasts/forecasts.sqlite
+      EM_COLLECTOR_DB: /collector/collector.sqlite
+      EM_GOVERNOR_DB: /data/governor.sqlite
+      EM_HA_URL: ${EM_HA_URL:-http://localhost:8123}
+      EM_HA_CAFILE: ${EM_HA_CAFILE:-}
+      HA_TOKEN: ${HA_TOKEN:?set in .env}
+      # 1: record the writes it would make, make none (design decision 12).
+      EM_GOVERNOR_DRY_RUN: ${EM_GOVERNOR_DRY_RUN:-1}
+      TZ: Europe/Berlin
+    volumes:
+      - ${EM_DATA_DIR:?set in .env}/governor:/data
+      - ${EM_DATA_DIR:?set in .env}/homeassistant:/ha:ro
+      - ${EM_DATA_DIR:?set in .env}/forecasts:/forecasts:ro
+      - ${EM_DATA_DIR:?set in .env}/collector:/collector:ro
+      # The home certificate authority, if the site uses HTTPS (README).
+      - ${EM_DATA_DIR:?set in .env}/tls/ca:/tls:ro
 
   collector:
     build: ./collector

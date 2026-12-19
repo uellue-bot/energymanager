@@ -207,3 +207,32 @@ class Figures(unittest.TestCase):
             self.assertAlmostEqual(p[name], q[name], delta=1e-5 * abs(p[name]))
         self.assertAlmostEqual(k, k2, places=5)
         self.assertAlmostEqual(wind, w2, places=2)
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class GovernorMarks(unittest.TestCase):  # change research-governor: test days on both views
+    def test_test_days_from_the_record(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "governor.sqlite"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE test (day TEXT, chosen_at TEXT, leaving_water_c REAL, off_h INT,"
+                       " forecast_mean_c REAL, plan TEXT)")
+            db.execute("CREATE TABLE event (time TEXT, day TEXT, kind TEXT, detail TEXT)")
+            db.execute("INSERT INTO test VALUES ('2026-12-21', '', 30.0, 4, 10.0, '{}')")
+            db.execute("INSERT INTO test VALUES ('2026-12-22', '', 28.0, 0, 9.0, '{}')")
+            db.execute("INSERT INTO event VALUES ('', '2026-12-21', 'finished', NULL)")
+            db.execute("INSERT INTO event VALUES ('', '2026-12-22', 'cut short', NULL)")
+            db.commit()
+            db.close()
+            self.assertEqual(shadow.governor_tests(str(path)),
+                             {"2026-12-21": "30 °C, 4 h off", "2026-12-22": "28 °C (cut short)"})
+        self.assertEqual(shadow.governor_tests(None), {})
+
+    def test_newest_panel_day(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "unit-panel-figures.csv"
+            path.write_text("period_start,resolution,heating_produced_kwh,heating_consumed_kwh,note\n"
+                            "2026-12-17,day,46,12,\n2026-12-18,day,43,10,\n2026-12-19,day,11,2,partial\n")
+            self.assertEqual(shadow.newest_panel_day(str(path)), "2026-12-18")

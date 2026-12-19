@@ -1,0 +1,285 @@
+"""Tests for governor/governor.py (spec heat-pump-governor): the selector (E37), back to the
+unit (E33), choosing a test (E32), holding it with the unit's schedule, someone else's change
+stops it, failures stop it (E34). A stub stands in for Home Assistant. Needs numpy; the tests
+of the choice need jax too: skipped without them, as in the repository's own test run (they run
+in the shadow image)."""
+
+import datetime as dt
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+HAVE_NUMPY = importlib.util.find_spec("numpy") is not None
+HAVE_JAX = HAVE_NUMPY and importlib.util.find_spec("jax") is not None
+if HAVE_NUMPY:
+    sys.path.insert(0, str(ROOT / "governor"))
+    import numpy as np
+
+    import governor as g
+    import writer
+
+UTC = dt.timezone.utc
+TZ = ZoneInfo("Europe/Berlin")
+DAY = dt.date(2026, 12, 21)
+DAY_START = dt.datetime(2026, 12, 21, tzinfo=TZ).astimezone(UTC)
+
+
+def curve(t):
+    return min(37.0, max(25.0, 37.0 + (25.0 - 37.0) * (t + 6.0) / 16.0))
+
+
+def at(hour, minute=0, day=DAY):
+    return dt.datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ).astimezone(UTC)
+
+
+class StubHA:
+    def __init__(self, selection="Research governor", selected_at=at(0, 0, DAY - dt.timedelta(days=2))):
+        self.states = {g.SELECTOR: {"state": selection, "last_changed": selected_at.isoformat()},
+                       g.OUTDOOR: {"state": "10.0"}, writer.SHIFT: {"state": "-2.0"},
+                       writer.HEATING: {"state": "heat"}}
+        self.calls, self.notes = [], []
+
+    def state(self, entity):
+        return self.states[entity]
+
+    def call(self, domain, service, data):
+        if domain == "notify":
+            self.notes.append(data["message"])
+            return
+        self.calls.append((service, data.get("value", data.get("hvac_mode"))))
+        key = "value" if "value" in data else "hvac_mode"
+        self.states[data["entity_id"]] = {"state": str(float(data[key])) if key == "value" else data[key]}
+
+    def select(self, value, when):
+        self.states[g.SELECTOR] = {"state": value, "last_changed": when.isoformat()}
+
+
+def a_test(lw=30.0, off_h=0, ramp=None):
+    steps = []
+    for h in range(24):
+        on = int(h >= off_h)
+        target = None if not on else (ramp if ramp and h == off_h else lw)
+        steps.append({"start": g.iso(DAY_START + dt.timedelta(hours=h)), "on": on, "leaving_water_c": target})
+    return {"day": DAY, "leaving_water_c": lw, "off_h": off_h, "forecast_mean_c": 10.0, "steps": steps,
+            "predicted": {}}
+
+
+@unittest.skipUnless(HAVE_NUMPY, "numpy not installed")
+class TestGovernor(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.record = g.Record(str(Path(self.dir.name) / "governor.sqlite"), TZ)
+        self.ha = StubHA()
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+
+    def tearDown(self):
+        self.record.conn.close()
+        self.dir.cleanup()
+
+    def put(self, test):
+        self.record.add("test", test["day"].isoformat(), g.iso(at(18, 30, DAY - dt.timedelta(days=1))),
+                        test["leaving_water_c"], test["off_h"], test["forecast_mean_c"],
+                        json.dumps({"steps": test["steps"], "predicted": test["predicted"]}))
+
+    def run_minutes(self, start, minutes, choose=lambda now, days: (None, "stub")):
+        for m in range(minutes):
+            self.gov.tick(start + dt.timedelta(minutes=m), choose)
+
+    def events(self, kind):
+        return [json.loads(r[0]) for r in self.record.conn.execute("SELECT detail FROM event WHERE kind = ?", (kind,))]
+
+    def test_holds_the_point_from_midnight(self):  # E32
+        self.put(a_test(30.0))
+        self.run_minutes(at(0, 0), 3)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])  # 30 - curve(10 °C) = 5
+
+    def test_unit_selected_writes_nothing(self):  # E37
+        self.ha.select(g.UNIT, at(0, 0, DAY - dt.timedelta(days=2)))
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 10)
+        self.assertEqual(self.ha.calls, [])
+
+    def test_off_window_and_ramp(self):
+        self.put(a_test(32.0, off_h=4, ramp=29.0))
+        self.run_minutes(at(0, 0), 2)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+        self.run_minutes(at(4, 0), 2)
+        self.assertEqual(self.ha.calls[1:], [("set_value", 4), ("set_hvac_mode", "heat")])  # 29 - 25, then on
+        self.run_minutes(at(5, 0), 2)
+        self.assertEqual(self.ha.calls[3:], [("set_value", 7)])  # the point after the ramp hour
+
+    def test_someone_else_changes_the_shift_at_13(self):  # design decision 6
+        self.put(a_test(30.0))
+        self.run_minutes(at(12, 0), 1)
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}
+        self.run_minutes(at(13, 0), 3)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertTrue(self.ha.notes)
+
+    def test_schedule_step_at_15_rewritten_once(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(12, 0), 1)
+        self.ha.states[writer.SHIFT] = {"state": "1.0"}  # the schedule's 15:00 step
+        self.run_minutes(at(15, 1), 40)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_heating_switched_on_by_someone_else_stops(self):
+        self.put(a_test(30.0, off_h=4))
+        self.run_minutes(at(0, 0), 2)
+        self.ha.states[writer.HEATING] = {"state": "heat"}  # the principal, in the Onecta app
+        self.run_minutes(at(1, 0), 2)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_back_to_the_unit(self):  # E33: the script runs in Home Assistant
+        self.put(a_test(30.0))
+        self.run_minutes(at(12, 0), 1)
+        self.ha.select(g.UNIT, at(14, 0))
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}
+        self.run_minutes(at(14, 0), 30)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.assertEqual(self.events("cut short"), [{"by": "selection: Unit's own control"}])
+
+    def test_stopped_until_selected_again(self):  # E34
+        self.put(a_test(30.0))
+        self.run_minutes(at(11, 59), 1)
+        self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
+        self.run_minutes(at(12, 0), 20)
+        self.assertEqual(len(self.events("stopped")), 1)
+        self.ha.states[g.OUTDOOR] = {"state": "6.0"}  # needs shift 2 from now on
+        self.run_minutes(at(12, 30), 5)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.ha.select(g.RESEARCH, at(12, 40))
+        self.run_minutes(at(12, 40), 31)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 2)])
+
+    def test_41st_write_stops(self):  # E36
+        self.put(a_test(30.0))
+        for _ in range(40):
+            self.record.write(at(1, 0), writer.SHIFT, 5.0, "done")
+        self.ha.states[writer.SHIFT] = {"state": "5.0"}
+        self.ha.states[g.OUTDOOR] = {"state": "6.0"}  # needs shift 2
+        self.run_minutes(at(12, 0), 40)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_dry_run_holds_without_calls(self):
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, dry_run=True, sleep=lambda s: None, clock=lambda: 0.0)
+        self.put(a_test(30.0, off_h=3))
+        self.run_minutes(at(0, 0), 2)
+        self.run_minutes(at(3, 0), 2)
+        self.assertEqual(self.ha.calls, [])
+        rows = self.record.conn.execute("SELECT entity, value, result FROM write").fetchall()
+        self.assertEqual(rows, [(writer.HEATING, "off", "dry run"), (writer.SHIFT, "5.0", "dry run"),
+                                (writer.HEATING, "heat", "dry run")])
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_saving_governor_not_available(self):  # principal, 2026-12-19
+        self.ha.select(g.SAVING, at(9, 0))
+        self.put(a_test(30.0))
+        self.run_minutes(at(9, 0), 5)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(len(self.ha.notes), 1)
+
+    def test_choice_recorded_and_announced(self):
+        chosen = a_test(28.0, off_h=5)
+        self.run_minutes(at(18, 29, DAY - dt.timedelta(days=1)), 3, choose=lambda now, days: (chosen, None))
+        self.assertEqual(self.record.test(DAY)["off_h"], 5)
+        self.assertEqual(len(self.ha.notes), 1)
+
+    def test_no_test_recorded_once(self):
+        calls = []
+        self.run_minutes(at(18, 30, DAY - dt.timedelta(days=1)), 5,
+                         choose=lambda now, days: calls.append(now) or (None, "forecast 2.0 °C"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.events("no test"), [{"reason": "forecast 2.0 °C"}])
+
+    def test_finished_recorded(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(23, 59), 3)
+        self.assertEqual(len(self.events("finished")), 1)
+
+
+@unittest.skipUnless(HAVE_JAX, "jax not installed")
+class TestChoose(unittest.TestCase):
+    """choose() with the real unit model and costs, and a stand-in for the house model's run."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "shadow"))
+        import shadow
+        import plan
+        self.shadow_mod, self.plan = shadow, plan
+
+    def fake(self, outdoor_c, dining_of):
+        """A shadow whose prepare gives a constant forecast and whose evaluate gives each
+        candidate's dining room from dining_of(on, shift)."""
+        plan, real = self.plan, self.shadow_mod.Shadow.__new__(self.shadow_mod.Shadow)
+        real.cfg = self.shadow_mod.config()
+        outer = self
+
+        class Planner:
+            def evaluate(self, fc, state, on, shift):
+                details = [{"dining": dining_of(o, s), "below_edge_h": 0, "hp_kwh": np.ones(plan.HOURS)}
+                           for o, s in zip(on, shift)]
+                return None, details
+
+            def drive(self, fc, on, shift):
+                return (on, shift)
+
+            def _run(self, x, carry, drive):
+                on, shift = drive
+                t = np.repeat(np.clip(np.array([curve(v) for v in fc_outdoor]) + shift, 25, 37), 12)
+                return None, None, None, t, None
+
+        fc_outdoor = np.full(plan.HOURS, outdoor_c)
+        fc = plan.Forecast(at(18, 0, DAY - dt.timedelta(days=1)), fc_outdoor, np.zeros(plan.HOURS),
+                           np.zeros(plan.HOURS), np.zeros(plan.HOURS), np.full(plan.HOURS, 2.0))
+        real.planner = Planner()
+        real.prepare = lambda *a: (fc, plan.State(np.zeros(4), 0.0, 0.5), None, None, None)
+        outer.fc = fc
+        return real
+
+    def test_mild_day_chooses_a_point(self):  # E32
+        sh = self.fake(11.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+        self.assertIsNone(why)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
+        self.assertEqual(test["day"], DAY)
+        self.assertEqual(len(test["steps"]), 24)
+
+    def test_cold_day_no_test(self):
+        sh = self.fake(2.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+        self.assertIsNone(test)
+        self.assertIn("2.0", why)
+
+    def test_too_cool_window_shortened_and_fewest_days_first(self):
+        # the dining room drops 0.6 K per hour off and is back once on; the night edge is
+        # 17.2 °C (19.2 - 2), so 4 h pass and 5 h do not
+        def dining(on, shift):
+            out, run = [], 0
+            for o in on:
+                run = run + 1 if o < 0.5 else 0
+                out.append(20.0 - 0.6 * run)
+            return np.array(out)
+        sh = self.fake(8.0, dining)
+        test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
+                             {(30.0, True): 2, (28.0, True): 1}, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (32.0, 4))
+
+    def test_too_warm_point_skipped(self):
+        sh = self.fake(11.0, lambda on, shift: 20.0 + shift[-1] * 0 + (shift > 6) * 4.0)
+        test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
+                           {(30.0, True): 5, (28.0, True): 5, (30.0, False): 5, (28.0, False): 5}, TZ)
+        self.assertNotEqual(test["leaving_water_c"], 32.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,8 +5,9 @@ writes nothing to any device.
 
     python3 shadow.py
 
-Environment: EM_HA_DB, EM_ARCHIVE_DB, EM_COLLECTOR_DB (read), EM_SHADOW_DB (its own record),
-EM_SHADOW_PORT (default 8767, on 127.0.0.1). Serves GET /room-heating-plan.
+Environment: EM_HA_DB, EM_ARCHIVE_DB, EM_COLLECTOR_DB, EM_UNIT_FIGURES, EM_GOVERNOR_DB (read),
+EM_SHADOW_DB (its own record), EM_SHADOW_PORT (default 8767, on 127.0.0.1). Serves GET
+/room-heating-plan and /heat-pump-efficiency, both with the research governor's test days.
 """
 import datetime as dt
 import json
@@ -219,12 +220,13 @@ class Shadow:
         self.p, self.k, self.wind = house.load_figures(figures)
         self.planner = plan.Planner(self.p, self.k, self.cfg)
 
-    def make(self, ha, archive, collector, start, now):
-        """A plan for the 48 h from start, made at now, as the payload served and stored."""
+    def prepare(self, ha, archive, collector, start, now):
+        """The forecast and the house's estimated state for a plan of the 48 h from start, made
+        at now; also the recorded inputs, the thermometers' readings and the estimated states
+        (the research governor uses the same). Raises plan.Missing."""
         outdoor, pv_kwh, soc = forecast(archive, collector, start, now)
         check_reports(ha, start)
         d, y = record(ha, archive, start, self.wind)
-        last_dining = np.flatnonzero(np.isfinite(y[:, 0]))
         first = y.shape[0] - ESTIMATE_DAYS * 24 * unit.PER_HOUR
         xs = estimate(self.p, d, y, first)
         local_hour = np.array([dt.datetime.fromtimestamp(x, TZ).hour for x in d["t"]])
@@ -235,6 +237,13 @@ class Shadow:
                            plan.hour_profile(other, local_hour, end, plan_hours), np.full(plan.HOURS, self.wind))
         state = plan.State(xs[-1], plan.wear_history(d, end, self.cfg), soc,
                            restart_carry(d["heating_on"], xs, self.planner.window))
+        return fc, state, d, y, xs
+
+    def make(self, ha, archive, collector, start, now):
+        """A plan for the 48 h from start, made at now, as the payload served and stored."""
+        fc, state, d, y, xs = self.prepare(ha, archive, collector, start, now)
+        last_dining = np.flatnonzero(np.isfinite(y[:, 0]))
+        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
         regular_shift = np.array([unit.baseline_shift(h) for h in plan_hours])
         pl = self.planner.make(fc, state, regular_shift)
         _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular_shift[None])
@@ -318,17 +327,46 @@ def served(conn, now):
     return out
 
 
-def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
+def governor_tests(path):
+    """The research governor's test days from its record, read-only (change research-governor):
+    {local date: "30 °C, 4 h off" and how it ended}. Empty without a record."""
+    if not path or not Path(path).exists():
+        return {}
+    conn = ro(path)
+    try:
+        ends = {day: kind for day, kind in conn.execute(
+            "SELECT day, kind FROM event WHERE kind IN ('finished', 'stopped', 'cut short') ORDER BY rowid")}
+        return {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") +
+                     ("" if ends.get(day, "finished") == "finished" else f" ({ends[day]})")
+                for day, lw, off in conn.execute("SELECT day, leaving_water_c, off_h FROM test")}
+    finally:
+        conn.close()
+
+
+def newest_panel_day(path):
+    """The newest complete day in the unit's panel figures, or None."""
+    days = load_efficiency().panel_days(path)
+    return max(days).isoformat() if days else None
+
+
+def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None, governor_db=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/heat-pump-efficiency":
                 try:
                     with open(Path(db_path).with_name(EFFICIENCY_FILE), "rb") as f:
-                        body = f.read()
+                        out = json.loads(f.read())
                 except OSError:
-                    body = json.dumps({"missing": "not computed yet", "days": []}).encode()
-                self.reply(body)
+                    out = {"missing": "not computed yet", "days": []}
+                try:  # read at each request: the panel figures and tests change during the day
+                    out["panel_newest_day"] = newest_panel_day(unit_figures)
+                    tests = governor_tests(governor_db)
+                    for d in out.get("days", []):
+                        d["test"] = tests.get(d["date"])
+                except Exception as e:
+                    out["extras_missing"] = f"{type(e).__name__}: {e}"
+                self.reply(json.dumps(out).encode())
                 return
             if path != "/room-heating-plan":
                 self.send_error(404)
@@ -336,9 +374,16 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC)):
             try:
                 conn = ro(db_path)
                 try:
-                    body = json.dumps(served(conn, clock())).encode()
+                    out = served(conn, clock())
                 finally:
                     conn.close()
+                try:
+                    today = clock().astimezone(TZ).date()
+                    out["governor_tests"] = {d: t for d, t in governor_tests(governor_db).items()
+                                             if today - dt.timedelta(days=1) <= dt.date.fromisoformat(d) <= today + dt.timedelta(days=1)}
+                except Exception as e:
+                    out["governor_tests"] = {"unreadable": f"{type(e).__name__}: {e}"}
+                body = json.dumps(out).encode()
             except Exception as e:  # the sensor shows the reason instead of turning unavailable
                 body = json.dumps({"missing": f"the shadow record cannot be read: {type(e).__name__}: {e}",
                                    "steps": [], "past": []}).encode()
@@ -451,7 +496,9 @@ def main():
            "EM_COLLECTOR_DB": "/collector/collector.sqlite", "EM_SHADOW_DB": "/data/shadow.sqlite",
            "EM_SHADOW_PORT": "8767"} | {k: v for k, v in os.environ.items() if k.startswith("EM_")}
     connect(env["EM_SHADOW_DB"]).close()
-    server = ThreadingHTTPServer(("127.0.0.1", int(env["EM_SHADOW_PORT"])), make_handler(env["EM_SHADOW_DB"]))
+    server = ThreadingHTTPServer(("127.0.0.1", int(env["EM_SHADOW_PORT"])),
+                                 make_handler(env["EM_SHADOW_DB"], unit_figures=env.get("EM_UNIT_FIGURES"),
+                                              governor_db=env.get("EM_GOVERNOR_DB")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"shadow: serving http://127.0.0.1:{env['EM_SHADOW_PORT']}/room-heating-plan", flush=True)
     shadow = Shadow()

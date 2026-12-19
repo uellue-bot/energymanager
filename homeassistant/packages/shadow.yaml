@@ -23,6 +23,7 @@ rest:
           - plan
           - regular
           - estimate
+          - governor_tests
 
   # The heat pump's efficiency (change heat-pump-efficiency): daily COP measured against the
   # data book and the model, compressor starts and what one costs. State = the number of
@@ -37,6 +38,7 @@ rest:
           - made_at
           - missing
           - days
+          - panel_newest_day
           - after_start
           - steady_ratio
           - room_starts

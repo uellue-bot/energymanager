@@ -10,6 +10,8 @@ COPY tools/house_model/costs.py tools/house_model/extract_inputs.py tools/house_
      tools/house_model/plan_costs.toml tools/house_model/house_fit.toml /app/tools/house_model/
 COPY archive/forecast_archive.py archive/headroom.py /app/archive/
 COPY shadow/shadow.py shadow/efficiency.py /app/shadow/
+# The research governor runs from the same image (compose service governor).
+COPY governor/governor.py governor/writer.py /app/governor/
 USER planner
 ENV PYTHONUNBUFFERED=1 JAX_PLATFORMS=cpu
 CMD ["python3", "-I", "/app/shadow/shadow.py"]
