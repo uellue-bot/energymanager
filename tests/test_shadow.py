@@ -220,8 +220,10 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
                        " forecast_mean_c REAL, plan TEXT, dry_run INT)")
             db.execute("CREATE TABLE event (time TEXT, day TEXT, kind TEXT, detail TEXT)")
             db.execute("INSERT INTO test VALUES ('2026-12-21', '', 30.0, 4, 10.0, ?, 0)",
-                       (json.dumps({"steps": [{"start": "2026-12-20T23:00:00Z", "on": 0, "leaving_water_c": None},
-                                              {"start": "2026-12-21T03:00:00Z", "on": 1, "leaving_water_c": 30.0}]}),))
+                       (json.dumps({"steps": [{"start": "2026-12-20T23:00:00Z", "on": 0, "leaving_water_c": None,
+                                               "dining_c": 19.8},
+                                              {"start": "2026-12-21T03:00:00Z", "on": 1, "leaving_water_c": 30.0,
+                                               "dining_c": 18.9}]}),))
             db.execute("INSERT INTO test VALUES ('2026-12-22', '', 28.0, 0, 9.0, '{}', 0)")
             db.execute("INSERT INTO test VALUES ('2026-12-23', '', 32.0, 3, 9.0, '{}', 1)")
             db.execute("INSERT INTO event VALUES ('', '2026-12-21', 'finished', NULL)")
@@ -232,8 +234,8 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
                              {"2026-12-21": "30 °C, 4 h off", "2026-12-22": "28 °C (cut short)",
                               "2026-12-23": "32 °C, 3 h off (dry run) (planned or running)"})
             self.assertEqual(shadow.governor_steps(str(path), dt.date(2026, 12, 20), dt.date(2026, 12, 21)),
-                             [{"start": "2026-12-20T23:00:00Z", "leaving_water_c": None},
-                              {"start": "2026-12-21T03:00:00Z", "leaving_water_c": 30.0}])
+                             [{"start": "2026-12-20T23:00:00Z", "leaving_water_c": None, "dining_c": 19.8},
+                              {"start": "2026-12-21T03:00:00Z", "leaving_water_c": 30.0, "dining_c": 18.9}])
         self.assertEqual(shadow.governor_tests(None), {})
 
     def test_newest_panel_day(self):

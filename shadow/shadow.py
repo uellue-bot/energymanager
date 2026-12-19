@@ -345,8 +345,8 @@ def governor_tests(path):
 
 def governor_steps(path, first, last):
     """The hourly steps of the research governor's tests from local date first to last:
-    [{"start", "leaving_water_c"}], leaving_water_c None while room heating is off. Empty
-    without a record."""
+    [{"start", "leaving_water_c", "dining_c"}], leaving_water_c None while room heating is off,
+    dining_c as the house model predicted it at the choice. Empty without a record."""
     if not path or not Path(path).exists():
         return []
     conn = ro(path)
@@ -354,7 +354,8 @@ def governor_steps(path, first, last):
         out = []
         for (body,) in conn.execute("SELECT plan FROM test WHERE day >= ? AND day <= ? ORDER BY day",
                                     (first.isoformat(), last.isoformat())):
-            out += [{"start": s["start"], "leaving_water_c": s["leaving_water_c"]} for s in json.loads(body)["steps"]]
+            out += [{"start": s["start"], "leaving_water_c": s["leaving_water_c"], "dining_c": s.get("dining_c")}
+                    for s in json.loads(body)["steps"]]
         return out
     finally:
         conn.close()

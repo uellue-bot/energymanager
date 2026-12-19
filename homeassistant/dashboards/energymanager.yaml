@@ -684,6 +684,19 @@ views:
                   const a = entity.attributes;
                   const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
                   return rows.map(s => [new Date(s.start).getTime(), s.dining_c]);
+              # The research governor's test days: the dining room as the house model predicted
+              # it when the test was chosen (the evening before).
+              - entity: sensor.room_heating_plan
+                name: Research governor test, predicted
+                color: "#fb8c00"
+                type: line
+                curve: stepline
+                stroke_width: 3
+                show:
+                  legend_value: false
+                data_generator: |
+                  return (entity.attributes.governor_steps || []).map(s =>
+                    [new Date(s.start).getTime(), s.dining_c]);
               - entity: sensor.dining_room_temperature
                 name: Thermometer, measured
                 color: "#212121"
