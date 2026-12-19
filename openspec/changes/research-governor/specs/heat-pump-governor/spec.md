@@ -14,7 +14,7 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 - **WHEN** the principal selects the research governor
 - **THEN** only the research governor writes from then on, the dashboard shows it as selected, and the record keeps when it was selected
 
-#### Scenario: The money-saving governor is selected before it exists (assumed)
+#### Scenario: The money-saving governor is selected before it exists (principal, 2026-12-19)
 - **WHEN** the principal selects the money-saving governor
 - **THEN** nothing is written to the heat pump and a notification says that it is not available yet
 

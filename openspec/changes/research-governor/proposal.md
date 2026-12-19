@@ -29,7 +29,7 @@ None among the archived specs. The efficiency view (change `heat-pump-efficiency
 
 ## Premises nobody has confirmed
 
-- The unit's daily shift schedule overwrites a written shift at its next step (requirements S4, "fallback by construction": "the schedule's next step resets the shift on its own"), and a shift written between two steps holds until the next one. Not tested since daikin_onecta v6; checked by the first test write (task 1).
+- The unit's daily shift schedule overwrites a written shift at its next step (requirements S4, "fallback by construction": "the schedule's next step resets the shift on its own"), and a shift written between two steps holds until the next one. In the Onecta app the schedule resets a shift set by hand, and Home Assistant uses the same API (principal, 2026-12-19); checked live in the first test day (task 4.4).
 - Switching room heating off through the climate entity stops room heating only, not tank heating or frost protection (requirements S4, from the principal's memory of the installer documentation, not checked against the manual).
 - The house model predicts the rooms well enough at leaving water above the curve, where it has not been fitted (fit on curve operation, about 0.4 K).
 - Onecta's quota shows only as a failed write: v6 exposes no counter of calls left (seen on the host, 2026-12-19).
@@ -52,7 +52,7 @@ No must-example without a scenario.
 
 ## Impact
 
-- New service `governor` in `compose.yaml`, built from the shadow image (house model, jax); it needs Home Assistant's API with a token that may call services, a new kind of secret for this project's services.
+- New service `governor` in `compose.yaml`, built from the shadow image (house model, jax); it calls Home Assistant's services with the existing `HA_TOKEN` (principal, 2026-12-19), the first service of this project to do so.
 - Home Assistant: a package with the selector, the button's script, the actionable notification and the reminder.
 - Its own record under `<EM_DATA_DIR>/governor/`; the shadow service reads it read-only for the marks.
 - Independent review of all code that writes before it runs anywhere (AGENTS.md).
