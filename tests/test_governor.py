@@ -305,6 +305,22 @@ class TestGovernor(unittest.TestCase):
         self.run_minutes(at(0, 50), 15)
         self.assertEqual(len(self.events("stopped")), 1)
 
+    def test_restart_during_an_outage_still_stops_after_an_hour(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(11, 59), 1)
+        self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+        self.run_minutes(at(12, 10), 65)
+        self.assertEqual(len(self.events("stopped")), 1)
+
+    def test_deselected_while_down_is_recorded_as_cut_short(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(11, 59), 1)
+        self.ha.select(g.UNIT, at(12, 0))
+        self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+        self.run_minutes(at(12, 5), 1)
+        self.assertEqual(self.events("cut short"), [{"by": "selection: Unit's own control"}])
+
     def test_old_record_with_one_test_per_day_replaced_while_empty(self):
         path = str(Path(self.dir.name) / "old.sqlite")
         db = sqlite3.connect(path)

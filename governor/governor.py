@@ -129,6 +129,11 @@ class Record:
                                 (day.isoformat(), entity, iso(since) if since else "")).fetchone()
         return None if row is None else row[0]
 
+    def last_selection(self):
+        """The selection last recorded, or None."""
+        row = self.conn.execute("SELECT value FROM selection ORDER BY rowid DESC LIMIT 1").fetchone()
+        return None if row is None else row[0]
+
     def last_stop(self):
         """The newest stop: (time, the selection stamp seen at the stop), or (None, None)."""
         row = self.conn.execute("SELECT time, detail FROM event WHERE kind = 'stopped' ORDER BY rowid DESC LIMIT 1"
@@ -286,7 +291,9 @@ class Governor:
         self.stamp = None               # the stamp as last read
         self.resumed_at = None          # when the research governor was last selected
         self.just_resumed = False       # the first pass after a new selection
-        self.selection = None
+        # the last selection seen, also from before a restart: a restart during an outage
+        # must not forget that the research governor is selected
+        self.selection = record.last_selection()
         self.missing_since = None
         self.pending = None             # (shift, since) a needed shift not written yet
         self.window_writes = {}         # schedule step -> writes in its window
