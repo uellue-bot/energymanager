@@ -52,7 +52,7 @@ SCHEDULE_WINDOW = dt.timedelta(minutes=30)  # after a step of the unit's schedul
 WRITES_PER_WINDOW = 2
 HOLD_FOR = dt.timedelta(minutes=30)  # a new shift is written once it has been needed this long
 OUTDOOR_MEAN = dt.timedelta(hours=1)  # the shift follows the outdoor temperature's mean over this
-INPUT_GRACE = dt.timedelta(minutes=15)  # an input missing for longer stops the governor
+INPUT_GRACE = dt.timedelta(hours=1)  # inputs missing this long during a test stop the governor (principal, 2026-12-20)
 LOOP_S = 60
 # Home Assistant stamps the time the research governor was last selected (governor.yaml);
 # restored across restarts, unlike the selector's last_changed.
@@ -343,9 +343,17 @@ class Governor:
                 raise ValueError(f"shift {shift_now['state']}, room heating {heating['state']}")
             self.missing_since = None
         except Exception as e:
+            # Only a running test needs the inputs: outside one the governor waits (the Onecta
+            # cloud drops out for half an hour now and then, 2026-12-19). Counted from the test
+            # day's start at the earliest.
             self.missing_since = self.missing_since or now
-            if now - self.missing_since >= INPUT_GRACE and self.selection == RESEARCH and not self.stopped_at:
-                self.stop(f"Home Assistant unreadable for {INPUT_GRACE.seconds // 60} min ({type(e).__name__}: {e})")
+            today = now.astimezone(self.tz).date()
+            test = self.record.test(today)
+            since = max(self.missing_since, dt.datetime.combine(today, dt.time(), self.tz))
+            if test and test["dry_run"] == self.dry_run and now - since >= INPUT_GRACE \
+                    and self.selection == RESEARCH and not self.stopped_at:
+                self.stop(f"Home Assistant or the unit unreadable for {INPUT_GRACE.seconds // 60} min during a test"
+                          f" ({type(e).__name__}: {e})")
             return
         self.outdoor = [(t, v) for t, v in self.outdoor if now - t < OUTDOOR_MEAN] + [(now, outdoor_c)]
         value = sel["state"]

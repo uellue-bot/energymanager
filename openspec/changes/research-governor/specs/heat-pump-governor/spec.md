@@ -68,7 +68,7 @@ The governor SHALL plan a test with at most 20 writes, count every write per loc
 
 ### Requirement: Failure stops the governor
 
-When a write fails, its result cannot be confirmed, an input it needs is missing, or the write budget is used up, the governor SHALL try to notify the principal with what happened, record it, and stop writing until the principal selects it again. It SHALL not retry, switch heating on, or otherwise try to repair the situation.
+When a write fails, its result cannot be confirmed, an input it needs is missing for an hour during a test day (outside a test day it waits; principal, 2026-12-20), or the write budget is used up, the governor SHALL try to notify the principal with what happened, record it, and stop writing until the principal selects it again. It SHALL not retry, switch heating on, or otherwise try to repair the situation.
 
 #### Scenario: Onecta's quota is used up (E34)
 - **WHEN** a write fails because Onecta refuses further calls today

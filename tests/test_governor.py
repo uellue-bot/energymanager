@@ -158,13 +158,15 @@ class TestGovernor(unittest.TestCase):
         self.put(a_test(30.0))
         self.run_minutes(at(11, 59), 1)
         self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
-        self.run_minutes(at(12, 0), 20)
+        self.run_minutes(at(12, 0), 50)
+        self.assertEqual(self.events("stopped"), [])  # under an hour: it waits
+        self.run_minutes(at(12, 50), 15)
         self.assertEqual(len(self.events("stopped")), 1)
         self.ha.states[g.OUTDOOR] = {"state": "6.0"}  # needs shift 2 from now on
-        self.run_minutes(at(12, 30), 5)
+        self.run_minutes(at(13, 30), 5)
         self.assertEqual(self.ha.calls, [("set_value", 5)])
-        self.ha.select(g.RESEARCH, at(12, 40))
-        self.run_minutes(at(12, 40), 31)
+        self.ha.select(g.RESEARCH, at(13, 40))
+        self.run_minutes(at(13, 40), 31)
         self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 2)])
 
     def test_41st_write_stops(self):  # E36
@@ -282,6 +284,27 @@ class TestGovernor(unittest.TestCase):
         self.run_minutes(at(0, 0), 1, choose=lambda now, days: order.append(len(self.ha.calls)) or (None, "stub"))
         self.assertEqual(order, [1])  # the off switch was made before the choice ran
 
+    # --- missing inputs (principal, 2026-12-20) ----------------------------------------------
+
+    def test_outage_the_evening_before_a_test_does_not_stop(self):
+        # the test of DAY chosen (and the selection seen) before the outage on the day before
+        self.run_minutes(at(21, 59, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (a_test(30.0, off_h=4), None))
+        self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
+        self.run_minutes(at(22, 0, DAY - dt.timedelta(days=1)), 120)  # until 00:00 of DAY
+        self.assertEqual(self.events("stopped"), [])
+        self.ha.states[g.OUTDOOR] = {"state": "10.0"}
+        self.run_minutes(at(0, 0), 2)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    def test_outage_into_a_test_day_counts_from_midnight(self):
+        # the test of DAY chosen (and the selection seen) before the outage
+        self.run_minutes(at(22, 59, DAY - dt.timedelta(days=1)), 1, choose=lambda now, days: (a_test(30.0), None))
+        self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
+        self.run_minutes(at(23, 0, DAY - dt.timedelta(days=1)), 60 + 50)  # to 00:50 of DAY
+        self.assertEqual(self.events("stopped"), [])
+        self.run_minutes(at(0, 50), 15)
+        self.assertEqual(len(self.events("stopped")), 1)
+
     def test_old_record_with_one_test_per_day_replaced_while_empty(self):
         path = str(Path(self.dir.name) / "old.sqlite")
         db = sqlite3.connect(path)
@@ -385,7 +408,7 @@ class TestGovernor(unittest.TestCase):
         self.put(a_test(30.0))
         self.run_minutes(at(11, 59), 1)
         self.ha.states[g.OUTDOOR] = {"state": "unavailable"}
-        self.run_minutes(at(12, 0), 20)
+        self.run_minutes(at(12, 0), 65)
         self.run_minutes(at(0, 1, DAY + dt.timedelta(days=1)), 1)
         days = self.record.conn.execute("SELECT day, kind FROM event WHERE kind IN ('stopped', 'finished')").fetchall()
         self.assertEqual(days, [(DAY.isoformat(), "stopped")])
