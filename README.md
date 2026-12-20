@@ -109,6 +109,21 @@ Dashboard cards (Marketplace, category "Dashboard"; installing one also register
 
 To test how a Daikin cloud outage shows up without touching the unit, see `compose.mock-daikin-outage.yaml`.
 
+### Energy dashboard
+
+Home Assistant's own Energy dashboard shows the energy flow now and the totals per day, week, month and year; the RCT portal has been offline since December 2026. Its settings are kept in Home Assistant's storage (`.storage/energy`), not in this repository; set them under Settings → Dashboards → Energy:
+
+| Field | Sensor |
+|---|---|
+| Grid, energy drawn | `sensor.rct_power_storage_grid_energy_consumption_total` |
+| Grid, energy returned | `sensor.grid_feed_in_energy` (from `packages/energy.yaml`; the inverter's own counter falls and is negative) |
+| Grid, power | `sensor.rct_power_storage_grid_power` (positive while drawing) |
+| Solar, energy | `sensor.rct_power_storage_all_generators_energy_production_total` |
+| Solar, power | `sensor.rct_power_storage_all_generators_power` |
+| Battery, energy into it | `sensor.battery_at_rct_power_storage_battery_stored_energy` |
+| Battery, energy out of it | `sensor.battery_at_rct_power_storage_battery_used_energy` |
+| Battery, power | `sensor.rct_power_storage_battery_power` (positive while discharging) |
+
 ### Alerts
 
 Two layers. Home Assistant watches the sources and the host and sends a push to the phone (`homeassistant/packages/alerts.yaml`); an external service notices when Home Assistant or the whole host stops (a dead man's switch).

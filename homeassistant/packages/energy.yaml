@@ -1,0 +1,14 @@
+# Sensors for Home Assistant's own Energy dashboard, which replaces the RCT portal
+# (offline since December 2026). The dashboard's settings live in Home Assistant's
+# storage, not here; README "Energy dashboard" lists which sensor goes where.
+template:
+  - sensor:
+      # The inverter counts feed-in as a falling negative total, and the dashboard
+      # reads every fall as a counter reset; this is the same counter, rising.
+      - name: Grid feed-in energy
+        unique_id: energymanager_grid_feed_in_energy
+        unit_of_measurement: Wh
+        device_class: energy
+        state_class: total_increasing
+        state: "{{ -(states('sensor.rct_power_storage_grid_energy_production_total') | float) }}"
+        availability: "{{ has_value('sensor.rct_power_storage_grid_energy_production_total') }}"
