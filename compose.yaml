@@ -39,9 +39,18 @@ services:
       EM_COLLECTOR_DB: /collector/collector.sqlite
       EM_GRID_PRICE_EUR_PER_KWH: ${EM_GRID_PRICE_EUR_PER_KWH:-0.30}
       EM_FEED_IN_PRICE_EUR_PER_KWH: ${EM_FEED_IN_PRICE_EUR_PER_KWH:-0.08}
+      # Each week's control (README, "Comparing control strategies").
+      EM_UNIT_SETTINGS: /unit-settings-changes.tsv
+      EM_GOVERNOR_DB: /governor/governor.sqlite
       TZ: Europe/Berlin
     volumes:
       - ${EM_DATA_DIR:?set in .env}/forecasts:/data
+      - ${EM_DATA_DIR:?set in .env}/governor:/governor:ro
+      - type: bind
+        source: ${EM_DATA_DIR:?set in .env}/unit-settings-changes.tsv
+        target: /unit-settings-changes.tsv
+        read_only: true
+        bind: {create_host_path: false}
       # Not mounted read-only: reading a store in WAL mode needs write access to
       # its shared-memory file. The archive opens it with mode=ro.
       - ${EM_DATA_DIR:?set in .env}/collector:/collector

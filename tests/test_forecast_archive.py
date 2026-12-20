@@ -688,6 +688,27 @@ class BaselineModelTest(unittest.TestCase):
         self.assertEqual(weeks[-1]["saving_eur"], 6.0)
         self.assertEqual(weeks[-1]["hdd"], 84.0)
 
+    def test_weeks_from_the_change_of_control_are_labelled_and_not_fitted(self):
+        """The baseline is frozen before the overshoot changed on 19 Dec 2026 (principal, 2026-12-20)."""
+        weeks = [{"start": s} for s in ("2026-12-07", "2026-12-14", "2026-12-21")]
+        for w in weeks:
+            w["strategy"] = "baseline"
+        with tempfile.TemporaryDirectory() as d:
+            settings = Path(d) / "unit-settings-changes.tsv"
+            settings.write_text("time\tsetting\tmenu\told\tnew\tby\tnote\n"
+                                "2026-12-19T07:44+0100\t[9-04]\t[4.B] Overshoot\t2\t4\tprincipal\t\n", encoding="utf-8")
+            gov = Path(d) / "governor.sqlite"
+            db = sqlite3.connect(gov)
+            db.execute("CREATE TABLE write (time TEXT, day TEXT, entity TEXT, value TEXT, result TEXT)")
+            db.execute("INSERT INTO write VALUES ('2026-12-20T03:21:44Z', '2026-12-20', 'climate.x', 'off', 'done')")
+            db.commit()
+            db.close()
+            fa.label_weeks(weeks, str(settings), str(gov), BERLIN)
+        self.assertEqual([(w["control"], w["strategy"]) for w in weeks],
+                         [("overshoot 2", "baseline"),
+                          ("overshoot 2→4 + research governor (1 day)", "changed"),
+                          ("overshoot 4", "changed")])
+
     def test_weather_outside_the_baselines_range_is_flagged(self):
         weeks = synthetic_baseline()
         weeks.append(synthetic_week(date(2027, 1, 4), [-20.0] * 7, 60.0, strategy="optimizer"))

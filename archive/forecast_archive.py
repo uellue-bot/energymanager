@@ -507,6 +507,43 @@ def quarter(week: dict) -> tuple[int, int]:
     return (d.year + (d.month == 12), (d.month % 12) // 3)
 
 
+# The baseline is frozen at the first change to the unit's control, the overshoot set from
+# 2 to 4 on this day (principal, 2026-12-20): later weeks are compared with it, not fitted.
+BASELINE_END = date(2026, 12, 19)
+OVERSHOOT = "[9-04]"  # the unit's field setting for the overshoot, in the settings change log
+
+
+def label_weeks(weeks: list[dict], settings_path: str | None, governor_db: str | None, tz: ZoneInfo) -> None:
+    """Each week's control, in place: `control`, e.g. "overshoot 2→4 + research governor (1 day)",
+    from the log of changes to the unit's settings and the research governor's record; and
+    `strategy` "changed" for weeks from BASELINE_END on, which the baseline is not fitted on.
+    (shadow.control_by_day labels days the same way for the efficiency view.)"""
+    changes = []
+    if settings_path and os.path.exists(settings_path):
+        with open(settings_path, newline="", encoding="utf-8") as f:
+            changes = sorted((datetime.fromisoformat(r["time"]), r["old"], r["new"])
+                             for r in csv.DictReader(f, dialect="excel-tab") if r.get("setting") == OVERSHOOT)
+    written = set()
+    if governor_db and os.path.exists(governor_db):
+        g = sqlite3.connect(f"file:{governor_db}?mode=ro", uri=True)
+        try:
+            written = {d for (d,) in g.execute("SELECT DISTINCT day FROM write WHERE result = 'done'")}
+        finally:
+            g.close()
+    for w in weeks:
+        start = datetime.combine(date.fromisoformat(w["start"]), datetime.min.time(), tz)
+        end = start + timedelta(days=7)
+        before = [c for c in changes if c[0] < start]
+        first = before[-1][2] if before else (changes[0][1] if changes else None)
+        values = [first] + [c[2] for c in changes if start <= c[0] < end]
+        label = "overshoot " + "→".join(values) if first is not None else "unit's own control"
+        days = [(start + timedelta(days=i)).date().isoformat() for i in range(7)]
+        n = sum(d in written for d in days)
+        w["control"] = label + (f" + research governor ({n} day{'s' if n > 1 else ''})" if n else "")
+        if start.date() + timedelta(days=6) >= BASELINE_END:
+            w["strategy"] = "changed"
+
+
 def baseline_model(weeks: list[dict], grid_price: float, feed_in_price: float) -> dict | None:
     """A first try (example E22): the adjusted baseline of measurement and verification
     (design/research/weather-normalisation.md), fitted on the baseline weeks.
@@ -669,7 +706,8 @@ def headroom_payload(db_path: str, collector_db: str | None, now: datetime, kwp:
 
 def make_handler(db_path: str, kwp: float, clock=lambda: datetime.now(timezone.utc),
                  collector_db: str | None = None, prices: tuple[float, float] = (0.30, 0.08),
-                 tz: ZoneInfo = ZoneInfo("Europe/Berlin"), unit_figures: str | None = None):
+                 tz: ZoneInfo = ZoneInfo("Europe/Berlin"), unit_figures: str | None = None,
+                 unit_settings: str | None = None, governor_db: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlsplit(self.path)
@@ -712,6 +750,13 @@ def make_handler(db_path: str, kwp: float, clock=lambda: datetime.now(timezone.u
                 return
             finally:
                 conn.close()
+            try:
+                label_weeks(weeks, unit_settings, governor_db, tz)
+            except (OSError, ValueError, KeyError, sqlite3.Error) as e:  # unlabelled, still frozen
+                for w in weeks:
+                    w["control"] = f"unknown ({type(e).__name__})"
+                    if date.fromisoformat(w["start"]) + timedelta(days=6) >= BASELINE_END:
+                        w["strategy"] = "changed"
             try:
                 model = baseline_model(weeks, *prices)
             except (ZeroDivisionError, ValueError):  # degenerate data: the weeks without a model
@@ -760,7 +805,9 @@ def main():
     conn = connect(db_path)
     server = ThreadingHTTPServer((bind, port), make_handler(db_path, kwp, collector_db=collector_db,
                                                             prices=prices, tz=tz,
-                                                            unit_figures=unit_figures))
+                                                            unit_figures=unit_figures,
+                                                            unit_settings=os.environ.get("EM_UNIT_SETTINGS"),
+                                                            governor_db=os.environ.get("EM_GOVERNOR_DB")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"forecast archive: {db_path}, endpoints http://{bind}:{port}/e5, /control-strategies"
           " and /headroom", flush=True)

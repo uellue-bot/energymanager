@@ -965,6 +965,25 @@ views:
                   Solar spill: %{customdata.spill_eur:.2f} € (%{customdata.spill_kwh} kWh)<br>
                   Load %{customdata.load_kwh} kWh, import %{customdata.import_kwh} kWh, feed-in %{customdata.feed_kwh} kWh
                   <extra></extra>
+              # Weeks from 19 Dec 2026 on: the control changed, the baseline is frozen before them
+              # (principal, 2026-12-20); diamond: with research governor days.
+              - entity: ""
+                name: After the baseline (control in the label)
+                type: scatter
+                mode: markers
+                marker:
+                  size: 11
+                  color: "#fb8c00"
+                  symbol: >-
+                    $ex getFromConfig("entities.1.customdata").map(w => w.control?.includes("governor") ? "diamond" : "square")
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed")
+                x: $ex getFromConfig("entities.1.customdata").map(w => w.temperature_c)
+                y: $ex getFromConfig("entities.1.customdata").map(w => w.cost_eur)
+                hovertemplate: |-
+                  <b>%{customdata.week}</b> (from %{customdata.start}), %{customdata.control}<br>
+                  Cost: %{y:.2f} €, mean temperature %{x:.1f} °C<extra></extra>
 
           # E22: each week against what the baseline would have cost under that week's
           # weather (the adjusted baseline, design/research/weather-normalisation.md).
@@ -1007,6 +1026,23 @@ views:
                   $ex (c => c.length ? [Math.min(...c), Math.max(...c)] : [])(getFromConfig("entities.0.customdata")
                   .flatMap(w => [w.cost_eur, w.expected_cost_eur]))
                 y: $ex getFromConfig("entities.1.x")
+              - entity: ""
+                name: After the baseline (control in the label)
+                type: scatter
+                mode: markers
+                marker:
+                  size: 11
+                  color: "#fb8c00"
+                  symbol: >-
+                    $ex getFromConfig("entities.2.customdata").map(w => w.control?.includes("governor") ? "diamond" : "square")
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed" && w.expected_cost_eur != null)
+                x: $ex getFromConfig("entities.2.customdata").map(w => w.expected_cost_eur)
+                y: $ex getFromConfig("entities.2.customdata").map(w => w.cost_eur)
+                hovertemplate: |-
+                  <b>%{customdata.week}</b>, %{customdata.control}<br>
+                  Actual %{y:.2f} €, expected %{x:.2f} €, saving %{customdata.saving_eur:.2f} €<extra></extra>
 
           - type: custom:plotly-graph
             title: Saving per week against the baseline (€)
@@ -1041,6 +1077,22 @@ views:
                   <b>%{customdata.week}</b>: saving %{y:.2f} € ± %{customdata.band_eur} €<br>
                   Actual %{customdata.cost_eur:.2f} €, expected %{customdata.expected_cost_eur:.2f} €
                   <extra></extra>
+              - entity: ""
+                name: After the baseline
+                type: bar
+                marker: {color: "#fb8c00"}
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed")
+                x: $ex getFromConfig("entities.1.customdata").map(w => w.start)
+                y: $ex getFromConfig("entities.1.customdata").map(w => w.saving_eur)
+                error_y:
+                  type: data
+                  array: $ex getFromConfig("entities.1.customdata").map(w => w.band_eur ?? 0)
+                  thickness: 1
+                hovertemplate: |-
+                  <b>%{customdata.week}</b>, %{customdata.control}: saving %{y:.2f} € ± %{customdata.band_eur} €
+                  <extra></extra>
 
           # E21: consumption a better shift into sunny hours could in principle have
           # saved: per day the smaller of grid import and feed-in, at the price difference.
@@ -1066,6 +1118,17 @@ views:
                 y: $ex getFromConfig("entities.0.customdata").map(w => w.spill_eur)
                 hovertemplate: |-
                   <b>%{customdata.week}</b>: %{y:.2f} € (%{customdata.spill_kwh} kWh)<extra></extra>
+              - entity: ""
+                name: After the baseline
+                type: bar
+                marker: {color: "#fb8c00"}
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed")
+                x: $ex getFromConfig("entities.1.customdata").map(w => w.start)
+                y: $ex getFromConfig("entities.1.customdata").map(w => w.spill_eur)
+                hovertemplate: |-
+                  <b>%{customdata.week}</b>, %{customdata.control}: %{y:.2f} € (%{customdata.spill_kwh} kWh)<extra></extra>
 
           - type: markdown
             content: |-
