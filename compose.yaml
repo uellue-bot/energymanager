@@ -67,6 +67,7 @@ services:
       EM_SHADOW_DB: /data/shadow.sqlite
       EM_UNIT_FIGURES: /unit/unit-panel-figures.csv
       EM_GOVERNOR_DB: /governor/governor.sqlite
+      EM_UNIT_SETTINGS: /unit-settings-changes.tsv
       EM_SHADOW_PORT: ${EM_SHADOW_PORT:-8767}
       TZ: Europe/Berlin
     volumes:
@@ -80,6 +81,13 @@ services:
       - ${EM_DATA_DIR:?set in .env}/unit:/unit:ro
       # The research governor's record, for its test days on the views.
       - ${EM_DATA_DIR:?set in .env}/governor:/governor:ro
+      # The log of changes to the unit's settings, for the overshoot on each day of the
+      # efficiency view; a missing file stops the start instead of becoming a folder.
+      - type: bind
+        source: ${EM_DATA_DIR:?set in .env}/unit-settings-changes.tsv
+        target: /unit-settings-changes.tsv
+        read_only: true
+        bind: {create_host_path: false}
 
   # The research governor (change research-governor; README, "Heat pump governor"): the only
   # service that writes to the heat pump, through Home Assistant, and only while Home

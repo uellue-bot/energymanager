@@ -367,13 +367,51 @@ def governor_steps(path, first, last):
         conn.close()
 
 
+OVERSHOOT = "[9-04]"  # the unit's field setting for the overshoot, in unit-settings-changes.tsv
+
+
+def control_by_day(settings_path, governor_db, dates):
+    """What controlled the unit on each local date (principal, 2026-12-20): the overshoot
+    setting from the settings change log, and whether the research governor wrote that day.
+    {date: {"control": "overshoot 2→4 + research governor", "overshoot": 4 (at the day's end),
+    "overshoot_changed": bool, "governor": bool}}; the overshoot is None without a log."""
+    changes = []
+    if settings_path and Path(settings_path).exists():
+        import csv
+        with open(settings_path, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f, dialect="excel-tab"):
+                if row.get("setting") == OVERSHOOT:
+                    changes.append((dt.datetime.fromisoformat(row["time"]), row["old"], row["new"]))
+        changes.sort()
+    written = set()
+    if governor_db and Path(governor_db).exists():
+        conn = ro(governor_db)
+        try:
+            written = {d for (d,) in conn.execute("SELECT DISTINCT day FROM write WHERE result = 'done'")}
+        finally:
+            conn.close()
+    out = {}
+    for date in dates:
+        start = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(), TZ)
+        end = start + dt.timedelta(days=1)
+        before = [c for c in changes if c[0] < start]
+        first = before[-1][2] if before else (changes[0][1] if changes else None)
+        values = [first] + [c[2] for c in changes if start <= c[0] < end]
+        label = ("overshoot " + "→".join(values)) if first is not None else "unit's own control"
+        out[date] = {"control": label + (" + research governor" if date in written else ""),
+                     "overshoot": None if first is None else float(values[-1]),
+                     "overshoot_changed": len(values) > 1, "governor": date in written}
+    return out
+
+
 def newest_panel_day(path):
     """The newest complete day in the unit's panel figures, or None."""
     days = load_efficiency().panel_days(path)
     return max(days).isoformat() if days else None
 
 
-def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None, governor_db=None):
+def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None, governor_db=None,
+                 unit_settings=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?")[0]
@@ -394,6 +432,12 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None,
                         d["test"] = tests.get(d["date"])
                 except Exception as e:
                     out["tests_missing"] = f"{type(e).__name__}: {e}"
+                try:
+                    control = control_by_day(unit_settings, governor_db, [d["date"] for d in out.get("days", [])])
+                    for d in out.get("days", []):
+                        d.update(control[d["date"]])
+                except Exception as e:
+                    out["control_missing"] = f"{type(e).__name__}: {e}"
                 self.reply(json.dumps(out).encode())
                 return
             if path != "/room-heating-plan":
@@ -529,7 +573,8 @@ def main():
     connect(env["EM_SHADOW_DB"]).close()
     server = ThreadingHTTPServer(("127.0.0.1", int(env["EM_SHADOW_PORT"])),
                                  make_handler(env["EM_SHADOW_DB"], unit_figures=env.get("EM_UNIT_FIGURES"),
-                                              governor_db=env.get("EM_GOVERNOR_DB")))
+                                              governor_db=env.get("EM_GOVERNOR_DB"),
+                                              unit_settings=env.get("EM_UNIT_SETTINGS")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"shadow: serving http://127.0.0.1:{env['EM_SHADOW_PORT']}/room-heating-plan", flush=True)
     shadow = Shadow()

@@ -242,6 +242,26 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
                               {"start": "2026-12-21T03:00:00Z", "leaving_water_c": 30.0, "dining_c": 18.9}])
         self.assertEqual(shadow.governor_tests(None), {})
 
+    def test_control_by_day(self):  # principal, 2026-12-20
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            settings = Path(d) / "unit-settings-changes.tsv"
+            settings.write_text("time\tsetting\tmenu\told\tnew\tby\tnote\n"
+                                "2026-12-19T07:44+0100\t[9-04]\t[4.B] Overshoot\t2\t4\tprincipal\t\n", encoding="utf-8")
+            path = Path(d) / "governor.sqlite"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE write (time TEXT, day TEXT, entity TEXT, value TEXT, result TEXT)")
+            db.execute("INSERT INTO write VALUES ('2026-12-20T03:21:44Z', '2026-12-20', 'climate.x', 'off', 'done')")
+            db.execute("INSERT INTO write VALUES ('2026-12-21T03:21:44Z', '2026-12-21', 'climate.x', 'off', 'dry run')")
+            db.commit()
+            db.close()
+            got = shadow.control_by_day(str(settings), str(path), ["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"])
+            self.assertEqual({k: v["control"] for k, v in got.items()},
+                             {"2026-12-18": "overshoot 2", "2026-12-19": "overshoot 2→4",
+                              "2026-12-20": "overshoot 4 + research governor", "2026-12-21": "overshoot 4"})
+            self.assertEqual((got["2026-12-19"]["overshoot"], got["2026-12-19"]["overshoot_changed"]), (4.0, True))
+        self.assertEqual(shadow.control_by_day(None, None, ["2026-12-18"])["2026-12-18"]["control"], "unit's own control")
+
     def test_newest_panel_day(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

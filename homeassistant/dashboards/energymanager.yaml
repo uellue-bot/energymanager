@@ -738,7 +738,7 @@ views:
             content: |-
               {% set s = 'sensor.heat_pump_efficiency' %}
               {% if state_attr(s, 'missing') %}**Not available:** {{ state_attr(s, 'missing') }}
-              {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}. Compressor starts for room heating: {{ state_attr(s, 'room_starts') }}{% if state_attr(s, 'cost_per_start_kwh') is not none %}; estimated extra electricity per start {{ state_attr(s, 'cost_per_start_kwh') }} kWh ({{ state_attr(s, 'cost_per_start_eur') }} €){% else %}; no cost per start before {{ state_attr(s, 'min_starts_for_cost') }} starts{% endif %}. Heat comes from the unit's panel (whole kWh per day, from photos); electricity from the phase powers. The data book's points are at 35 °C leaving water and moved to the actual one by the Carnot ratio; its part-load points are for another indoor unit.{% endif %}
+              {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}. Compressor starts for room heating: {{ state_attr(s, 'room_starts') }}{% if state_attr(s, 'cost_per_start_kwh') is not none %}; estimated extra electricity per start {{ state_attr(s, 'cost_per_start_kwh') }} kWh ({{ state_attr(s, 'cost_per_start_eur') }} €){% else %}; no cost per start before {{ state_attr(s, 'min_starts_for_cost') }} starts{% endif %}. Heat comes from the unit's panel (whole kWh per day, from photos); electricity from the phase powers. The data book's points are at 35 °C leaving water and moved to the actual one by the Carnot ratio; its part-load points are for another indoor unit. Marker shape, the day's control: circle overshoot 2, square overshoot 4, triangle a day the overshoot was changed, diamond the research governor wrote.{% endif %}
 
           - type: custom:plotly-graph
             title: COP per day over outdoor temperature, measured against data book and model
@@ -760,13 +760,18 @@ views:
                 y: $ex getFromConfig("entities.0.customdata").map(d => d.cop)
                 marker:
                   size: 11
+                  # the day's control (principal, 2026-12-20): circle overshoot 2, square
+                  # overshoot 4, triangle a day the overshoot changed, diamond the research governor
+                  symbol: >-
+                    $ex getFromConfig("entities.0.customdata").map(d => d.governor ? "diamond"
+                      : d.overshoot_changed ? "triangle-up" : d.overshoot === 4 ? "square" : "circle")
                   color: $ex getFromConfig("entities.0.customdata").map(d => d.short_stops)
                   colorscale: [[0, "#1e88e5"], [1, "#e53935"]]
                   cmin: 0
                   cmax: 80
                   colorbar: {title: {text: short stops}, thickness: 10}
                 hovertemplate: |-
-                  <b>%{customdata.date}</b><br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
+                  <b>%{customdata.date}</b>, %{customdata.control}<br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
                   heat %{customdata.heat_kwh} kWh, electricity %{customdata.electricity_kwh:.1f} kWh (panel %{customdata.panel_electricity_kwh})<br>
                   data book: full load %{customdata.cop_full_load}, part load %{customdata.cop_part_load}; model %{customdata.cop_model}<br>
                   short stops %{customdata.short_stops}; starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<br>
