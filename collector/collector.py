@@ -589,7 +589,10 @@ def yesterday_periods(diagnostics: dict, today: date, tz: ZoneInfo) -> list:
     offline, 2026-11-23); otherwise it may still come, and nothing is returned.
     """
     try:
-        devices = diagnostics["data"]["json_data"]
+        data = diagnostics["data"]
+        # daikin_onecta v6 (2026-12-19) moved the devices from json_data to devices; the
+        # devices themselves kept their format.
+        devices = data["json_data"] if "json_data" in data else data["devices"]
         result = []
         for device in devices:
             delivered = datetime.fromisoformat(device["timestamp"].replace("Z", "+00:00")).astimezone(tz).date()

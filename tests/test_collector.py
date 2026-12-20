@@ -609,6 +609,16 @@ class EnergyTest(unittest.TestCase):
         self.assertEqual((heating[0][1], heating[0][2]), ("2026-12-19T00:00", "2026-12-18T23:00:00+00:00"))
         self.assertEqual(self.conn.execute("SELECT * FROM failure").fetchall(), [])
 
+    def test_a_day_recorded_from_onecta_v6(self):
+        """daikin_onecta v6 lists the devices under data.devices instead of data.json_data."""
+        def v6():
+            doc = diagnostics()
+            doc["data"] = {"config_entry": {}, "devices": doc["data"]["json_data"]}
+            return doc
+        self.assertTrue(co.energy_step(self.conn, v6, MORNING, TZ))
+        self.assertEqual(len(self.periods()), 36)
+        self.assertEqual(self.conn.execute("SELECT * FROM failure").fetchall(), [])
+
     def test_repeated_read_no_duplicate(self):
         calls = []
         fetch = lambda: calls.append(1) or diagnostics()  # noqa: E731
