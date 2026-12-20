@@ -11,9 +11,14 @@ Home Assistant recorded it, from the logs the collector keeps.
 
 Home Assistant keeps a counter's statistics as a running sum per hour; the Energy
 dashboard shows differences of that sum. The imported rows lie before the first row
-Home Assistant recorded and end exactly at its sum, so nothing it recorded changes
-(older sums come out negative, which the dashboard does not show). Each row's state
-continues the counter's reading backwards.
+Home Assistant recorded and end exactly at its sum, so no difference it recorded
+changes. Each row's state continues the counter's reading backwards.
+
+The imported sums come out negative, and the dashboard counts a statistic's first
+period from a sum of 0, so after `send` that period shows the whole history at once.
+Shift each statistic so that it starts at 0, with Home Assistant's
+`recorder/adjust_sum_statistics` from its first imported row on, by minus the sum just
+before that row's energy (done on 2026-12-20; the differences stay the same).
 
 Before the 5-minute log begins (27 Aug 2026) only the day log exists: one row per
 day, at local noon, so a day of that time shows as one bar. The battery has no day
