@@ -738,7 +738,7 @@ views:
             content: |-
               {% set s = 'sensor.heat_pump_efficiency' %}
               {% if state_attr(s, 'missing') %}**Not available:** {{ state_attr(s, 'missing') }}
-              {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}. Compressor starts for room heating: {{ state_attr(s, 'room_starts') }}{% if state_attr(s, 'cost_per_start_kwh') is not none %}; estimated extra electricity per start {{ state_attr(s, 'cost_per_start_kwh') }} kWh ({{ state_attr(s, 'cost_per_start_eur') }} €){% else %}; no cost per start before {{ state_attr(s, 'min_starts_for_cost') }} starts{% endif %}. Heat comes from the unit's panel (whole kWh per day, from photos); electricity from the phase powers. The data book's points are at 35 °C leaving water and moved to the actual one by the Carnot ratio; its part-load points are for another indoor unit. Marker shape, the day's control: circle overshoot 2, square overshoot 4, triangle a day the overshoot was changed, diamond the research governor wrote.{% endif %}
+              {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}. Compressor starts for room heating: {{ state_attr(s, 'room_starts') }}{% if state_attr(s, 'cost_per_start_kwh') is not none %}; estimated extra electricity per start {{ state_attr(s, 'cost_per_start_kwh') }} kWh ({{ state_attr(s, 'cost_per_start_eur') }} €){% else %}; no cost per start before {{ state_attr(s, 'min_starts_for_cost') }} starts{% endif %}. Heat comes from the unit's panel (whole kWh per day, from photos); electricity from the phase powers. The data book's points are at 35 °C leaving water and moved to the actual one by the Carnot ratio; its part-load points are for another indoor unit. Solid markers: the panel's own COP, coloured by short stops; open grey markers: the COP with our measured electricity, which carries the uncertainty of estimating the heat pump's share. The shape is the day's control (legend).{% endif %}
 
           - type: custom:plotly-graph
             title: COP per day over outdoor temperature, measured against data book and model
@@ -750,18 +750,20 @@ views:
               xaxis: {type: linear, title: {text: Mean outdoor temperature of the day (°C)}}
               yaxis: {title: {text: COP, space heating}}
             entities:
+              # The panel's own COP is the main reading, solid and coloured by short stops; the
+              # COP with the measured electricity is open and grey (principal, 2026-12-20). The
+              # marker's shape is the day's control: circle overshoot 2, square overshoot 4,
+              # triangle a day the overshoot changed, diamond the research governor wrote.
               - entity: ""
-                name: Measured (panel heat / measured electricity)
+                name: Panel's own COP (heat / panel electricity)
                 type: scatter
                 mode: markers
                 customdata: >-
-                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop != null)
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel != null)
                 x: $ex getFromConfig("entities.0.customdata").map(d => d.outdoor_c)
-                y: $ex getFromConfig("entities.0.customdata").map(d => d.cop)
+                y: $ex getFromConfig("entities.0.customdata").map(d => d.cop_panel)
                 marker:
                   size: 11
-                  # the day's control (principal, 2026-12-20): circle overshoot 2, square
-                  # overshoot 4, triangle a day the overshoot changed, diamond the research governor
                   symbol: >-
                     $ex getFromConfig("entities.0.customdata").map(d => d.governor ? "diamond"
                       : d.overshoot_changed ? "triangle-up" : d.overshoot === 4 ? "square" : "circle")
@@ -771,7 +773,7 @@ views:
                   cmax: 80
                   colorbar: {title: {text: short stops}, thickness: 10}
                 hovertemplate: |-
-                  <b>%{customdata.date}</b>, %{customdata.control}<br>COP %{y:.2f} at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
+                  <b>%{customdata.date}</b>, %{customdata.control}<br>panel COP %{y:.2f} (with measured electricity %{customdata.cop}) at %{x:.1f} °C, leaving water %{customdata.leaving_water_c:.1f} °C<br>
                   heat %{customdata.heat_kwh} kWh, electricity %{customdata.electricity_kwh:.1f} kWh (panel %{customdata.panel_electricity_kwh})<br>
                   data book: full load %{customdata.cop_full_load}, part load %{customdata.cop_part_load}; model %{customdata.cop_model}<br>
                   short stops %{customdata.short_stops}; starts: cycling %{customdata.starts_cycling}, after off %{customdata.starts_after_off}; running %{customdata.run_h} h<br>
@@ -783,20 +785,31 @@ views:
                 marker: {symbol: diamond-open, size: 20, color: "#212121", line: {width: 2}}
                 textposition: top center
                 customdata: >-
-                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.test && d.cop != null)
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.test && d.cop_panel != null)
                 x: $ex getFromConfig("entities.1.customdata").map(d => d.outdoor_c)
-                y: $ex getFromConfig("entities.1.customdata").map(d => d.cop)
+                y: $ex getFromConfig("entities.1.customdata").map(d => d.cop_panel)
                 text: $ex getFromConfig("entities.1.customdata").map(d => d.test)
                 hoverinfo: skip
               - entity: ""
-                name: Panel's own COP (heat / panel electricity)
+                name: COP with measured electricity (heat / estimated heat pump share)
                 type: scatter
                 mode: markers
-                marker: {symbol: circle-open, size: 9, color: "#757575"}
                 customdata: >-
-                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel != null)
+                  $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop != null)
                 x: $ex getFromConfig("entities.2.customdata").map(d => d.outdoor_c)
-                y: $ex getFromConfig("entities.2.customdata").map(d => d.cop_panel)
+                y: $ex getFromConfig("entities.2.customdata").map(d => d.cop)
+                marker:
+                  size: 9
+                  color: "#757575"
+                  symbol: >-
+                    $ex getFromConfig("entities.2.customdata").map(d => (d.governor ? "diamond"
+                      : d.overshoot_changed ? "triangle-up" : d.overshoot === 4 ? "square" : "circle") + "-open")
+                hovertemplate: "%{customdata.date}: COP %{y:.2f} with measured electricity<extra></extra>"
+              # Legend entries for the shapes only (no points).
+              - {entity: "", name: "Overshoot 2", type: scatter, mode: markers, x: [null], y: [null], marker: {symbol: circle, size: 10, color: "#9e9e9e"}}
+              - {entity: "", name: "Overshoot 4", type: scatter, mode: markers, x: [null], y: [null], marker: {symbol: square, size: 10, color: "#9e9e9e"}}
+              - {entity: "", name: "Overshoot changed that day", type: scatter, mode: markers, x: [null], y: [null], marker: {symbol: triangle-up, size: 10, color: "#9e9e9e"}}
+              - {entity: "", name: "Research governor wrote", type: scatter, mode: markers, x: [null], y: [null], marker: {symbol: diamond, size: 10, color: "#9e9e9e"}}
               - entity: ""
                 name: Data book, part load (EN 14825)
                 type: scatter
