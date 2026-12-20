@@ -971,14 +971,15 @@ views:
                 name: After the baseline (control in the label)
                 type: scatter
                 mode: markers
+                # customdata first: the card evaluates the keys in order
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed")
                 marker:
                   size: 11
                   color: "#fb8c00"
                   symbol: >-
                     $ex getFromConfig("entities.1.customdata").map(w => w.control?.includes("governor") ? "diamond" : "square")
-                customdata: >-
-                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
-                  .filter(w => w.strategy === "changed")
                 x: $ex getFromConfig("entities.1.customdata").map(w => w.temperature_c)
                 y: $ex getFromConfig("entities.1.customdata").map(w => w.cost_eur)
                 hovertemplate: |-
@@ -1030,14 +1031,14 @@ views:
                 name: After the baseline (control in the label)
                 type: scatter
                 mode: markers
+                customdata: >-
+                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+                  .filter(w => w.strategy === "changed" && w.expected_cost_eur != null)
                 marker:
                   size: 11
                   color: "#fb8c00"
                   symbol: >-
                     $ex getFromConfig("entities.2.customdata").map(w => w.control?.includes("governor") ? "diamond" : "square")
-                customdata: >-
-                  $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
-                  .filter(w => w.strategy === "changed" && w.expected_cost_eur != null)
                 x: $ex getFromConfig("entities.2.customdata").map(w => w.expected_cost_eur)
                 y: $ex getFromConfig("entities.2.customdata").map(w => w.cost_eur)
                 hovertemplate: |-
