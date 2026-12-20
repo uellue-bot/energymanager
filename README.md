@@ -123,6 +123,7 @@ Home Assistant's own Energy dashboard shows the energy flow now and the totals p
 | Battery, energy into it | `sensor.battery_at_rct_power_storage_battery_stored_energy` |
 | Battery, energy out of it | `sensor.battery_at_rct_power_storage_battery_used_energy` |
 | Battery, power | `sensor.rct_power_storage_battery_power` (positive while discharging) |
+| Battery, state of charge | `sensor.battery_at_rct_power_storage_battery_state_of_charge` |
 
 The statistics before Home Assistant recorded them (from 30 September 2024, the battery from 27 August 2026) come from the inverter's logs, imported on 20 December 2026 with `tools/import_energy_history.py` (its docstring says how). Before 27 August 2026 there is one value per day, shown at local noon. The imported battery energy is about 4 % below the battery's own counters, because a 5-minute mean nets charging against discharging within the 5 minutes.
 
