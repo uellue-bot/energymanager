@@ -438,6 +438,38 @@ class TestGovernor(unittest.TestCase):
         self.record.event(at(0, 1, DAY + dt.timedelta(days=2)), "finished", None, other["day"].isoformat())
         self.assertEqual(self.record.test_days(), {(28.0, True, 2): 1})  # forecast 10 °C: band 10-12
 
+    def test_todays_live_test_counts_for_tomorrows_choice(self):  # principal, 2026-12-21
+        self.put(a_test(30.0, off_h=6))
+        seen = []
+        self.run_minutes(at(12, 0), 1, choose=lambda now, days: (seen.append(days), (None, "stub"))[1])
+        self.assertEqual(seen[0], {(30.0, True, 2): 1})
+
+    def test_midnight_choice_counts_yesterday_and_today(self):
+        self.put(a_test(30.0, off_h=6))
+        self.run_minutes(at(0, 0), 1)  # the day starts: written to
+        tomorrow = dict(a_test(28.0, off_h=4), day=DAY + dt.timedelta(days=1))
+        self.record.add_test(tomorrow["day"], at(18, 30), tomorrow, False)
+        seen = []
+        self.run_minutes(at(0, 0, DAY + dt.timedelta(days=1)), 1,
+                         choose=lambda now, days: (seen.append(days), (None, "stub"))[1])
+        self.assertEqual(seen[0], {(30.0, True, 2): 1, (28.0, True, 2): 1})
+
+    def test_stop_before_the_choice_does_not_exclude_it(self):
+        self.record.event(at(18, 0, DAY - dt.timedelta(days=1)), "stopped", {"why": "test"}, None)
+        self.put(a_test(30.0, off_h=6))  # chosen at 18:30, after the stop
+        self.assertEqual(self.record.test_days(running=DAY), {(30.0, True, 2): 1})
+
+    def test_running_day_not_counted_when_stopped_dry_or_finished(self):
+        self.put(a_test(30.0, off_h=6))
+        self.record.event(at(3, 0), "stopped", {"why": "test"}, DAY.isoformat())
+        self.assertEqual(self.record.test_days(running=DAY), {})
+        self.record.conn.execute("DELETE FROM event")
+        self.record.event(at(0, 1, DAY + dt.timedelta(days=1)), "finished", None, DAY.isoformat())
+        self.assertEqual(self.record.test_days(running=DAY), {(30.0, True, 2): 1})  # once, not twice
+        other = dict(a_test(28.0), day=DAY + dt.timedelta(days=1))
+        self.put(other, dry_run=True)
+        self.assertEqual(self.record.test_days(running=other["day"]), {(30.0, True, 2): 1})
+
     def test_stop_says_heating_is_off(self):  # S3
         self.put(a_test(30.0, off_h=4))
         self.run_minutes(at(0, 0), 1)

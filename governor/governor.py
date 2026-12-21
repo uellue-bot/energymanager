@@ -178,13 +178,22 @@ class Record:
                                 (day.isoformat(), day.isoformat())).fetchone()
         return None if row[0] is None else dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
 
-    def test_days(self):
+    def test_days(self, running=None):
         """Finished test days so far per operating point and band of the forecast daily mean
-        (leaving water, with off window, band); dry runs and tests stopped or cut short do not count."""
+        (leaving water, with off window, band); dry runs and tests stopped or cut short do not count.
+        With running (a day), that day's live test counts too unless stopped or cut short so far,
+        so that tomorrow's choice does not repeat it (principal, 2026-12-21)."""
         out = {}
-        for lw, off, mean in self.conn.execute(
-                f"SELECT leaving_water_c, off_h, forecast_mean_c FROM ({CURRENT}) WHERE dry_run = 0 AND day IN"
-                " (SELECT day FROM event WHERE kind = 'finished')"):
+        rows = self.conn.execute(
+            f"SELECT leaving_water_c, off_h, forecast_mean_c FROM ({CURRENT}) WHERE dry_run = 0 AND day IN"
+            " (SELECT day FROM event WHERE kind = 'finished')").fetchall()
+        test = self.test(running) if running else None
+        if test and not test["dry_run"] and not self.conn.execute(
+                "SELECT 1 FROM event WHERE day = ? AND kind = 'finished'", (running.isoformat(),)).fetchone() \
+                and not self.conn.execute("SELECT 1 FROM event WHERE kind IN ('stopped', 'cut short') AND time >= ?",
+                                          (test["chosen_at"],)).fetchone():
+            rows.append((test["leaving_water_c"], test["off_h"], test["forecast_mean_c"]))
+        for lw, off, mean in rows:
             key = (lw, off > 0, band(mean))
             out[key] = out.get(key, 0) + 1
         return out
@@ -409,13 +418,13 @@ class Governor:
                 # a live test left room heating off, and the service now runs as a dry run
                 raise writer.Stop("the service runs as a dry run now, and today's live test switched room heating off")
             self.just_resumed = False
+            self.finish_yesterday(today)  # before the choice, which counts it
             day = today + dt.timedelta(days=1)
             chosen = self.record.chosen_at(day)
             evening = dt.datetime.combine(today, CHOOSE_AT, self.tz)
             if (self.choose_now or chosen is None or (local >= evening and chosen < evening)) \
                     and (self.choose_after is None or now >= self.choose_after):
                 self.decide(day, choose_fn)
-            self.finish_yesterday(today)
         except writer.Deselected:
             pass  # the selector changed just before a write: the next pass records it
         except writer.Stop as e:
@@ -426,7 +435,9 @@ class Governor:
         changes. A choice that fails (a missing forecast or input) is tried again after
         CHOOSE_RETRY and records no decision."""
         try:
-            result, reason = choose_fn(self.now, self.record.test_days())
+            # today's live test counts only where this service holds it, not in a dry run
+            running = None if self.dry_run else day - dt.timedelta(days=1)
+            result, reason = choose_fn(self.now, self.record.test_days(running=running))
         except Exception as e:
             self.record.event(self.now, "choice failed", {"error": f"{type(e).__name__}: {e}"}, day.isoformat())
             self.choose_after = self.now + CHOOSE_RETRY
