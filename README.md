@@ -124,6 +124,11 @@ Home Assistant's own Energy dashboard shows the energy flow now and the totals p
 | Battery, energy out of it | `sensor.battery_at_rct_power_storage_battery_used_energy` |
 | Battery, power | `sensor.rct_power_storage_battery_power` (positive while discharging) |
 | Battery, state of charge | `sensor.battery_at_rct_power_storage_battery_state_of_charge` |
+| Individual device "Heat pump, room heating" | `sensor.altherma_climatecontrol_taglicher_stromverbrauch_heizung` |
+| Individual device "Heat pump, hot water" | `sensor.altherma_domestichotwatertank_taglicher_stromverbrauch_heizung` |
+| Individual device "Heat pump, cooling" | `sensor.altherma_climatecontrol_taglicher_stromverbrauch_kuhlung` |
+
+The heat pump's counters come from the Daikin cloud in whole kWh, per day, and arrive in steps up to about two hours late, so its hourly bars are lumpy; days and longer are right.
 
 The statistics before Home Assistant recorded them (from 30 September 2024, the battery from 27 August 2026) come from the inverter's logs, imported on 20 December 2026 with `tools/import_energy_history.py` (its docstring says how). Before 27 August 2026 there is one value per day, shown at local noon. The imported battery energy is about 4 % below the battery's own counters, because a 5-minute mean nets charging against discharging within the 5 minutes.
 
