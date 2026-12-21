@@ -436,7 +436,7 @@ class TestGovernor(unittest.TestCase):
         self.put(other)
         self.assertEqual(self.record.test_days(), {})
         self.record.event(at(0, 1, DAY + dt.timedelta(days=2)), "finished", None, other["day"].isoformat())
-        self.assertEqual(self.record.test_days(), {(28.0, True): 1})
+        self.assertEqual(self.record.test_days(), {(28.0, True, 2): 1})  # forecast 10 °C: band 10-12
 
     def test_stop_says_heating_is_off(self):  # S3
         self.put(a_test(30.0, off_h=4))
@@ -576,14 +576,42 @@ class TestChoose(unittest.TestCase):
             return np.array(out)
         sh = self.fake(8.0, dining)
         test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
-                             {(30.0, True): 2, (28.0, True): 1}, TZ)
+                             {(30.0, True, 1): 2, (28.0, True, 1): 1}, TZ)
         self.assertEqual((test["leaving_water_c"], test["off_h"]), (32.0, 4))
 
     def test_too_warm_point_skipped(self):
         sh = self.fake(11.0, lambda on, shift: 20.0 + shift[-1] * 0 + (shift > 6) * 4.0)
         test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
-                           {(30.0, True): 5, (28.0, True): 5, (30.0, False): 5, (28.0, False): 5}, TZ)
-        self.assertNotEqual(test["leaving_water_c"], 32.0)
+                           {(30.0, True, 2): 5, (28.0, True, 2): 5, (30.0, False, 2): 5, (28.0, False, 2): 5}, TZ)
+        self.assertNotIn(test["leaving_water_c"], (32.0, 34.0))
+
+    def test_bands(self):  # design decision 16
+        self.assertEqual([g.band(c) for c in (4.0, 6.99, 7.0, 9.99, 10.0, 12.0)], [0, 0, 1, 1, 2, 2])
+
+    def test_day_at_4_5_c_qualifies(self):  # principal, 2026-12-21: defrosts below about 3 °C
+        sh = self.fake(4.5, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+        self.assertIsNone(why)
+        self.assertAlmostEqual(test["forecast_mean_c"], 4.5)
+
+    def test_day_below_4_c_no_test(self):
+        sh = self.fake(3.99, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+        self.assertIsNone(test)
+        self.assertIn("outside 4..12", why)
+
+    def test_days_of_another_band_do_not_count(self):
+        sh = self.fake(5.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
+                           {(30.0, True, 1): 3, (30.0, True, 2): 3}, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
+
+    def test_34_c_once_the_others_are_tested_in_the_band(self):
+        sh = self.fake(8.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        days = {(*p, 1): 1 for p in g.POINTS if p != (34.0, True)}
+        test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), days, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (34.0, 6))
+        self.assertTrue(all(s["leaving_water_c"] in (None, 34.0) for s in test["steps"]))
 
 
 if __name__ == "__main__":

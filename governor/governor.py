@@ -4,7 +4,8 @@ into operating points the record lacks, one local day at a time, and keeps a rec
     python3 governor.py
 
 - It chooses whether tomorrow is a test day and at which point: leaving water 28, 30 or
-  32 °C, with or without an off window from 00:00 (design decision 8). It chooses when it
+  32 °C, with or without an off window from 00:00, or 34 °C with one (design decisions 8,
+  16), the one with the fewest test days in tomorrow's band of outdoor temperature. It chooses when it
   starts, when it is selected, when tomorrow has no choice yet, and once more at 18:30 with
   the evening's forecasts; the newest choice counts (design decision 15).
 - On a test day it holds the point through the shift and switches room heating off and on
@@ -41,10 +42,19 @@ LEAVING_WATER = "sensor.altherma_climatecontrol_austrittswasser_temperatur"
 NOTIFY = ("notify", "energymanager")
 BACK_ACTION = "EM_BACK_TO_UNIT"     # the notification's button; an automation runs the script
 
-# Operating points in the order that breaks ties (design decision 8): (leaving water, off window).
-POINTS = ((30.0, True), (28.0, True), (32.0, True), (30.0, False), (28.0, False), (32.0, False))
+# Operating points in the order that breaks ties (design decisions 8, 16): (leaving water, off window).
+# 34 °C only with an off window; the water may then reach about 38 °C before the unit stops (target +
+# overshoot 4 K), which the principal accepts, trusting the unit's limits (2026-12-21).
+POINTS = ((30.0, True), (28.0, True), (32.0, True), (30.0, False), (28.0, False), (32.0, False), (34.0, True))
 OFF_LENGTHS_H = (6, 5, 4, 3)        # the longest the model allows, from 00:00
-QUALIFY_C = (5.0, 12.0)             # the forecast daily mean outdoors
+QUALIFY_C = (4.0, 12.0)             # the forecast daily mean outdoors; defrosts below about 3 °C (principal, 2026-12-21)
+# Test days count per band of the forecast daily mean, so that each band gets each point (design decision 16).
+BANDS_C = (7.0, 10.0)               # 4-7, 7-10, 10-12 °C
+
+
+def band(mean_c):
+    """The band of a forecast daily mean: 0 below 7 °C, 1 below 10 °C, 2 from 10 °C."""
+    return sum(mean_c >= b for b in BANDS_C)
 TOO_WARM_C = 23.0                   # on the model's dining-room value (principal, 2026-12-19)
 CHOOSE_AT = dt.time(18, 30)         # after the evening's forecasts and the hour's headroom record
 CHOOSE_RETRY = dt.timedelta(minutes=10)  # after a choice failed for a missing input
@@ -169,12 +179,14 @@ class Record:
         return None if row[0] is None else dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
 
     def test_days(self):
-        """Finished test days so far per operating point (leaving water, with off window); dry
-        runs and tests stopped or cut short do not count."""
+        """Finished test days so far per operating point and band of the forecast daily mean
+        (leaving water, with off window, band); dry runs and tests stopped or cut short do not count."""
         out = {}
-        for lw, off in self.conn.execute(f"SELECT leaving_water_c, off_h FROM ({CURRENT}) WHERE dry_run = 0 AND day IN"
-                                         " (SELECT day FROM event WHERE kind = 'finished')"):
-            out[(lw, off > 0)] = out.get((lw, off > 0), 0) + 1
+        for lw, off, mean in self.conn.execute(
+                f"SELECT leaving_water_c, off_h, forecast_mean_c FROM ({CURRENT}) WHERE dry_run = 0 AND day IN"
+                " (SELECT day FROM event WHERE kind = 'finished')"):
+            key = (lw, off > 0, band(mean))
+            out[key] = out.get(key, 0) + 1
         return out
 
 
@@ -187,7 +199,7 @@ def shift_for(leaving_water_c, outdoor_c, curve):  # for the plan; holding uses 
 
 def choose(shadow, sources, now, test_days, tz):
     """The test for the next local day, or (None, reason). Runs the house model from the
-    current state over the six points (design decision 8)."""
+    current state over the points (design decisions 8, 16)."""
     import plan
     import unit
     import costs
@@ -229,7 +241,8 @@ def choose(shadow, sources, now, test_days, tz):
             passing[point] = (n, det)
     if not passing:
         return None, "the house model predicts every point outside the comfort limits"
-    point = min(passing, key=lambda p: (test_days.get(p, 0), POINTS.index(p)))
+    # banded as recorded, so that the record counts the day in the band it was chosen for
+    point = min(passing, key=lambda p: (test_days.get((*p, band(round(mean, 2))), 0), POINTS.index(p)))
     n, det = passing[point]
     i = keys.index((point[0], n))
     # the leaving water asked for each hour, with the screed's limit after the off window

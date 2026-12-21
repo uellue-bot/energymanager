@@ -28,11 +28,15 @@ Selecting the unit's own control on the dashboard, and the button "Back to the u
 
 ### Requirement: Choosing a test
 
-While the research governor is selected, it SHALL choose whether the next local day is a test day, at its start, at each selection, whenever the next day has no choice, and once more each evening, the newest choice counting, and, if so, which operating point: leaving water 28, 30 or 32 °C, with or without one off window of 3 to 6 h at night. A day qualifies when its forecast daily mean outdoor temperature is between 5 and 12 °C. Among the points whose test the house model predicts to keep the dining room above the comfort edge and at or below 23 °C, it SHALL choose the one with the fewest test days recorded. The choice SHALL be recorded with the forecast it was based on, and announced in a notification.
+While the research governor is selected, it SHALL choose whether the next local day is a test day, at its start, at each selection, whenever the next day has no choice, and once more each evening, the newest choice counting, and, if so, which operating point: leaving water 28, 30 or 32 °C, with or without one off window of 3 to 6 h at night, or 34 °C with one. A day qualifies when its forecast daily mean outdoor temperature is between 4 and 12 °C. Among the points whose test the house model predicts to keep the dining room above the comfort edge and at or below 23 °C, it SHALL choose the one with the fewest test days recorded in the day's band of forecast daily mean (4–7, 7–10 or 10–12 °C). The choice SHALL be recorded with the forecast it was based on, and announced in a notification.
 
 #### Scenario: A mild day ahead (E32)
 - **WHEN** the forecast gives 11 °C for tomorrow and 30 °C with an off window has the fewest test days
 - **THEN** tomorrow is a test day at 30 °C with an off window, and the choice is recorded with the forecast and announced
+
+#### Scenario: Each band gets each point (principal, 2026-12-21)
+- **WHEN** the forecast gives 5 °C for tomorrow and 30 °C with an off window was tested only on days at 7–12 °C
+- **THEN** that point counts as untested for tomorrow's band 4–7 °C
 
 #### Scenario: A cold day ahead (assumed)
 - **WHEN** the forecast gives 2 °C for tomorrow

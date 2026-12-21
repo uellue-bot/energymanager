@@ -9,7 +9,7 @@ Persona: P1, the pilot operator (`design/stakeholders.md`). The request (princip
 ## What Changes
 
 - A new service on the host, `governor`, writes to the heat pump through Home Assistant: the leaving-water shift and room heating on/off. It is the first code in the project that writes to a device.
-- Each evening it picks the next day's operating-point test from the forecast: leaving water 28, 30 or 32 °C, with or without one night off window of 3–6 h, on days forecast at 5–12 °C; it checks the test's comfort with the house model before choosing it.
+- Each evening it picks the next day's operating-point test from the forecast: leaving water 28, 30 or 32 °C, with or without one night off window of 3–6 h, or a higher point with one, on days forecast at 4–12 °C, spread over bands of outdoor temperature (from 2026-12-21; first 5–12 °C and three points); it checks the test's comfort with the house model before choosing it.
 - During the test day it holds the chosen leaving water by setting the shift, re-writing it after each step of the unit's own shift schedule, and brings the water up gradually after the off window (10 °C in 2 h at the screed).
 - It plans with 20 writes a day and never makes a 41st; on any failure it tries to notify and stops writing. It repairs nothing.
 - A selector in Home Assistant chooses what controls the heat pump: the unit's own control, the research governor or the money-saving governor (offered, but refused until it exists). A button "back to the unit", on the dashboard and in the phone notification, switches room heating on, sets the shift to 0 and selects the unit's own control; it runs in Home Assistant, not in the governor.
