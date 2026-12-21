@@ -120,14 +120,23 @@ class TestGovernor(unittest.TestCase):
         self.run_minutes(at(5, 0), 2)
         self.assertEqual(self.ha.calls[3:], [("set_value", 7)])  # the point after the ramp hour
 
-    def test_someone_else_changes_the_shift_at_13(self):  # design decision 6
+    def test_a_changed_shift_is_written_back(self):  # design decision 6, principal 2026-12-21
         self.put(a_test(30.0))
         self.run_minutes(at(12, 0), 1)
-        self.ha.states[writer.SHIFT] = {"state": "0.0"}
+        self.ha.states[writer.SHIFT] = {"state": "1.0"}  # as the unit did at 16:40 on 2026-12-21
         self.run_minutes(at(13, 0), 3)
-        self.assertEqual(self.ha.calls, [("set_value", 5)])
-        self.assertEqual(len(self.events("stopped")), 1)
-        self.assertTrue(self.ha.notes)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
+        self.assertEqual(self.events("stopped"), [])
+        self.assertEqual(len(self.events("overwritten")), 1)
+
+    def test_written_back_at_most_every_15_minutes(self):
+        self.put(a_test(30.0))
+        self.run_minutes(at(12, 0), 1)
+        for m in range(30):  # changed again every minute
+            self.ha.states[writer.SHIFT] = {"state": "1.0"}
+            self.run_minutes(at(13, 0) + dt.timedelta(minutes=m), 1)
+        self.assertEqual(self.ha.calls, [("set_value", 5)] * 3)  # 13:00, 13:15 and the first
+        self.assertEqual(self.events("stopped"), [])
 
     def test_schedule_step_at_15_rewritten_once(self):
         self.put(a_test(30.0))
@@ -137,13 +146,13 @@ class TestGovernor(unittest.TestCase):
         self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
         self.assertEqual(self.events("stopped"), [])
 
-    def test_heating_switched_on_by_someone_else_stops(self):
+    def test_heating_switched_on_in_the_window_is_switched_off_again(self):
         self.put(a_test(30.0, off_h=4))
         self.run_minutes(at(0, 0), 2)
-        self.ha.states[writer.HEATING] = {"state": "heat"}  # the principal, in the Onecta app
+        self.ha.states[writer.HEATING] = {"state": "heat"}  # someone, in the Onecta app
         self.run_minutes(at(1, 0), 2)
-        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
-        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off"), ("set_hvac_mode", "off")])
+        self.assertEqual(self.events("stopped"), [])
 
     def test_back_to_the_unit(self):  # E33: the script runs in Home Assistant
         self.put(a_test(30.0))
@@ -387,13 +396,13 @@ class TestGovernor(unittest.TestCase):
             env = {} if value is None else {"EM_GOVERNOR_DRY_RUN": value}
             self.assertEqual(g.dry_run_from(env), dry, value)
 
-    def test_person_within_the_schedule_window_stops(self):  # S1
+    def test_other_value_within_the_schedule_window_written_over(self):  # S1, principal 2026-12-21
         self.put(a_test(30.0))
         self.run_minutes(at(9, 50), 1)
         self.ha.states[writer.SHIFT] = {"state": "-3.0"}  # neither the 10:00 step's 0 nor the governor's 5
         self.run_minutes(at(10, 5), 2)
-        self.assertEqual(self.ha.calls, [("set_value", 5)])
-        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
+        self.assertEqual(self.events("stopped"), [])
 
     def test_deselected_just_before_a_write(self):  # S2
         self.put(a_test(30.0))
@@ -412,7 +421,8 @@ class TestGovernor(unittest.TestCase):
     def test_reselected_after_an_intervention_resumes(self):  # S5
         self.put(a_test(30.0))
         self.run_minutes(at(12, 0), 1)
-        self.ha.states[writer.SHIFT] = {"state": "0.0"}
+        self.gov.stop("a stop for any reason")
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}  # "back to the unit"
         self.run_minutes(at(13, 0), 1)
         self.assertEqual(len(self.events("stopped")), 1)
         self.ha.select(g.RESEARCH, at(13, 30))
@@ -479,13 +489,25 @@ class TestGovernor(unittest.TestCase):
 
     # --- from the second review, 2026-12-19 --------------------------------------------------
 
-    def test_person_switches_heating_off_in_a_test_without_window(self):
+    def test_window_ends_on_time_after_write_backs(self):  # never left off beyond the plan
+        self.put(a_test(30.0, off_h=4))
+        for m in range(4 * 60 + 5):
+            if m and m < 4 * 60 and m % 10 == 0:
+                self.ha.states[writer.HEATING] = {"state": "heat"}  # switched on again and again
+            self.run_minutes(at(0, 0) + dt.timedelta(minutes=m), 1)
+        offs = self.ha.calls.count(("set_hvac_mode", "off"))
+        self.assertEqual(offs, 1 + 16)  # the window's start, then 00:10, 00:25 ... 03:55
+        self.assertEqual(self.ha.calls[-1], ("set_hvac_mode", "heat"))
+        self.assertEqual(self.ha.states[writer.HEATING]["state"], "heat")
+        self.assertEqual(self.events("stopped"), [])
+
+    def test_heating_switched_off_in_a_test_without_window_is_switched_on(self):
         self.put(a_test(30.0))
         self.run_minutes(at(11, 0), 1)
         self.ha.states[writer.HEATING] = {"state": "off"}
         self.run_minutes(at(12, 0), 3)
-        self.assertEqual(self.ha.calls, [("set_value", 5)])
-        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertEqual(self.ha.calls, [("set_value", 5), ("set_hvac_mode", "heat")])
+        self.assertEqual(self.events("stopped"), [])
 
     def test_reselected_in_an_off_window_switches_off_once(self):
         self.put(a_test(30.0, off_h=4))
@@ -498,14 +520,14 @@ class TestGovernor(unittest.TestCase):
         self.assertEqual(self.ha.calls, [("set_hvac_mode", "off"), ("set_hvac_mode", "off")])
         self.assertEqual(self.events("stopped"), [])
 
-    def test_service_restart_does_not_switch_over_a_person(self):
+    def test_service_restart_holds_the_window(self):
         self.put(a_test(30.0, off_h=4))
         self.run_minutes(at(0, 0), 1)
-        self.ha.states[writer.HEATING] = {"state": "heat"}  # the person, in the Onecta app
+        self.ha.states[writer.HEATING] = {"state": "heat"}  # someone, in the Onecta app
         self.gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
         self.run_minutes(at(1, 0), 2)
-        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
-        self.assertEqual(len(self.events("stopped")), 1)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off"), ("set_hvac_mode", "off")])
+        self.assertEqual(self.events("stopped"), [])
 
     def test_selector_unreadable_before_a_write_stops(self):
         self.put(a_test(30.0))

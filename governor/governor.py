@@ -61,6 +61,10 @@ CHOOSE_RETRY = dt.timedelta(minutes=10)  # after a choice failed for a missing i
 SCHEDULE_WINDOW = dt.timedelta(minutes=30)  # after a step of the unit's schedule its change may show
 WRITES_PER_WINDOW = 2
 HOLD_FOR = dt.timedelta(minutes=30)  # a new shift is written once it has been needed this long
+# A change by someone else or by the unit is written back over, at most this often per entity;
+# the governor holds its test until it is deselected (principal, 2026-12-21).
+OVERWRITE_EVERY = dt.timedelta(minutes=15)
+DASHBOARD = "/energy-manager/room-heating-plan"  # opened by tapping a notification
 OUTDOOR_MEAN = dt.timedelta(hours=1)  # the shift follows the outdoor temperature's mean over this
 INPUT_GRACE = dt.timedelta(hours=1)  # inputs missing this long during a test stop the governor (principal, 2026-12-20)
 LOOP_S = 60
@@ -319,6 +323,7 @@ class Governor:
         self.missing_since = None
         self.pending = None             # (shift, since) a needed shift not written yet
         self.window_writes = {}         # schedule step -> writes in its window
+        self.overwritten = {}           # entity -> when the governor last wrote back over a change
         self.outdoor = []               # (time, °C) over the last OUTDOOR_MEAN
         self.finished = set()
         self.choose_now = True          # choose for tomorrow: at the start and at each selection
@@ -337,7 +342,8 @@ class Governor:
         if self.dry_run:
             message = "(Dry run, nothing written.) " + message
         data = {"message": message, "title": title,
-                "data": {"actions": [{"action": BACK_ACTION, "title": "Back to the unit"}]}}
+                "data": {"actions": [{"action": BACK_ACTION, "title": "Back to the unit"}],
+                         "clickAction": DASHBOARD, "url": DASHBOARD}}
         try:
             self.ha.call(*NOTIFY, data)
         except Exception as e:
@@ -495,8 +501,11 @@ class Governor:
                     self.write_shift(test, step)  # the ramp's first shift, then heating back on
                 self.writer.set_heating(want_on)
                 return
-            raise writer.Stop(f"room heating is {heating['state']}, the test needs it {'on' if want_on else 'off'}"
-                              f" and the governor does not switch it now: changed by someone else, or a switch missed")
+            # someone else's change, or the unit's: switched back, not a stop
+            if self.may_overwrite(day, writer.HEATING, f"room heating is {heating['state']},"
+                                  f" the test needs it {'on' if want_on else 'off'}"):
+                self.writer.set_heating(want_on)  # the shift is held as before
+            return
         if not want_on:
             return  # while off the shift has no effect; the schedule may change it
         desired = self.desired(test, step)
@@ -505,17 +514,16 @@ class Governor:
             self.pending = None
             return
         if win is not None:
-            # the schedule's own value is expected here; any other is someone else's
-            if last is not None and current not in (SCHEDULE[win.hour], float(last)):
-                raise writer.Stop(f"the shift is {current:+.0f}, neither the schedule's {SCHEDULE[win.hour]:+.0f}"
-                                  f" nor the governor's {float(last):+.0f}: changed by someone else")
+            # the schedule's own value is expected here; any other is written over in the same way
             n = self.window_writes.get(win, 0)
             if n < WRITES_PER_WINDOW:
                 self.window_writes[win] = n + 1
                 self.write_shift(test, step)
             return
         if last is not None and current != float(last):
-            raise writer.Stop(f"the shift is {current:+.0f}, the governor wrote {float(last):+.0f}: changed by someone else")
+            if self.may_overwrite(day, writer.SHIFT, f"the shift is {current:+.0f}, the governor wrote {float(last):+.0f}"):
+                self.write_shift(test, step)
+            return
         new_step = (prev is None or prev["leaving_water_c"] != step["leaving_water_c"]) and \
             self.record.last_write(day, writer.SHIFT, in_step) is None
         if last is None or new_step:  # the first write of the test or of a new leaving water, at once
@@ -525,6 +533,15 @@ class Governor:
             self.pending = (desired, now)
         elif now - self.pending[1] >= HOLD_FOR:
             self.write_shift(test, step)
+
+    def may_overwrite(self, day, entity, why):
+        """Whether to write back over a change by someone else or by the unit now; recorded when so."""
+        prev = self.overwritten.get(entity)
+        if prev is not None and self.now - prev < OVERWRITE_EVERY:
+            return False
+        self.overwritten[entity] = self.now
+        self.record.event(self.now, "overwritten", {"why": why}, day.isoformat())
+        return True
 
     def write_shift(self, test, step):
         shift = self.desired(test, step)

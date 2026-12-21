@@ -421,7 +421,8 @@ It plans with at most 20 writes a day (Onecta allows 200 calls a day, the integr
 - a write fails or the entity does not show the value within 15 minutes;
 - the 41st write of the day would be needed;
 - during a test day, Home Assistant or one of the unit's values is unavailable for an hour (outside a test day it just waits: the Onecta cloud drops out for half an hour now and then);
-- the shift or room heating changes in a way it did not write: that is you, in the Onecta app, and it does not write over it. In the 30 minutes after a step of the unit's schedule, the schedule's own value is expected.
+
+It does not stop when the shift or room heating changes in a way it did not write (the unit itself does this now and then, for example on 21 Dec at 16:40): it writes its value back, at most every 15 minutes, and records it. To take over, use "Back to the unit" or select another control. Tapping one of its notifications opens the room heating plan.
 
 It does not try to repair anything. A stop holds across restarts of the governor and of Home Assistant: only a new selection of the research governor ends it (select another option first, then "Research governor" again) (Home Assistant stamps it in `input_datetime.heat_pump_research_selected`). Room heating may be off at a stop; the notification then says so: switch it on in the Onecta app, or press "Back to the unit". If the host itself fails during an off window, no notification comes and room heating stays off until switched on.
 
