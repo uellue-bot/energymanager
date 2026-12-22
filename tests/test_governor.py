@@ -609,7 +609,7 @@ class TestChoose(unittest.TestCase):
         sh = self.fake(11.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
         test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
         self.assertIsNone(why)
-        self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (34.0, 6))  # first from 7 °C
         self.assertEqual(test["day"], DAY)
         self.assertEqual(len(test["steps"]), 24)
 
@@ -630,7 +630,7 @@ class TestChoose(unittest.TestCase):
             return np.array(out)
         sh = self.fake(8.0, dining)
         test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
-                             {(30.0, True, 1): 2, (28.0, True, 1): 1}, TZ)
+                             {(34.0, True, 1): 1, (30.0, True, 1): 2, (28.0, True, 1): 1}, TZ)
         self.assertEqual((test["leaving_water_c"], test["off_h"]), (32.0, 4))
 
     def test_too_warm_point_skipped(self):
@@ -660,9 +660,26 @@ class TestChoose(unittest.TestCase):
                            {(30.0, True, 1): 3, (30.0, True, 2): 3}, TZ)
         self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
 
+    def test_34_c_first_from_7_c(self):  # principal, 2026-12-22
+        for mean, first in ((6.5, 30.0), (8.9, 34.0), (10.1, 34.0)):
+            sh = self.fake(mean, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+            test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+            self.assertEqual(test["leaving_water_c"], first, mean)
+
+    def test_34_c_too_warm_then_the_next(self):
+        sh = self.fake(8.9, lambda on, shift: np.full(self.plan.HOURS, 23.5 if shift.max() >= 8 else 20.0))
+        test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
+
+    def test_after_34_c_the_next_point_in_the_band(self):
+        sh = self.fake(11.4, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
+                           {(34.0, True, 2): 1}, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (30.0, 6))
+
     def test_34_c_once_the_others_are_tested_in_the_band(self):
-        sh = self.fake(8.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
-        days = {(*p, 1): 1 for p in g.POINTS if p != (34.0, True)}
+        sh = self.fake(5.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        days = {(*p, 0): 1 for p in g.POINTS if p != (34.0, True)}
         test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), days, TZ)
         self.assertEqual((test["leaving_water_c"], test["off_h"]), (34.0, 6))
         self.assertTrue(all(s["leaving_water_c"] in (None, 34.0) for s in test["steps"]))

@@ -46,6 +46,14 @@ BACK_ACTION = "EM_BACK_TO_UNIT"     # the notification's button; an automation r
 # 34 °C only with an off window; the water may then reach about 38 °C before the unit stops (target +
 # overshoot 4 K), which the principal accepts, trusting the unit's limits (2026-12-21).
 POINTS = ((30.0, True), (28.0, True), (32.0, True), (30.0, False), (28.0, False), (32.0, False), (34.0, True))
+# From 7 °C up 34 °C goes first, where the water is expected to settle below its stop limit
+# (principal, 2026-12-22); one test day per point and band is enough.
+POINTS_MILD = ((34.0, True),) + POINTS[:-1]
+
+
+def points_for(band_index):
+    return POINTS if band_index == 0 else POINTS_MILD
+
 OFF_LENGTHS_H = (6, 5, 4, 3)        # the longest the model allows, from 00:00
 QUALIFY_C = (4.0, 12.0)             # the forecast daily mean outdoors; defrosts below about 3 °C (principal, 2026-12-21)
 # Test days count per band of the forecast daily mean, so that each band gets each point (design decision 16).
@@ -255,7 +263,8 @@ def choose(shadow, sources, now, test_days, tz):
     if not passing:
         return None, "the house model predicts every point outside the comfort limits"
     # banded as recorded, so that the record counts the day in the band it was chosen for
-    point = min(passing, key=lambda p: (test_days.get((*p, band(round(mean, 2))), 0), POINTS.index(p)))
+    b = band(round(mean, 2))
+    point = min(passing, key=lambda p: (test_days.get((*p, b), 0), points_for(b).index(p)))
     n, det = passing[point]
     i = keys.index((point[0], n))
     # the leaving water asked for each hour, with the screed's limit after the off window
