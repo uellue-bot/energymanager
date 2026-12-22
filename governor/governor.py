@@ -4,7 +4,7 @@ into operating points the record lacks, one local day at a time, and keeps a rec
     python3 governor.py
 
 - It chooses whether tomorrow is a test day and at which point: leaving water 28, 30 or
-  32 °C, with or without an off window from 00:00, or 34 °C with one (design decisions 8,
+  32 °C, with or without an off window from 00:00, or 31, 33 or 34 °C with one (design decisions 8,
   16), the one with the fewest test days in tomorrow's band of outdoor temperature. It chooses when it
   starts, when it is selected, when tomorrow has no choice yet, and once more at 18:30 with
   the evening's forecasts; the newest choice counts (design decision 15).
@@ -45,10 +45,14 @@ BACK_ACTION = "EM_BACK_TO_UNIT"     # the notification's button; an automation r
 # Operating points in the order that breaks ties (design decisions 8, 16): (leaving water, off window).
 # 34 °C only with an off window; the water may then reach about 38 °C before the unit stops (target +
 # overshoot 4 K), which the principal accepts, trusting the unit's limits (2026-12-21).
-POINTS = ((30.0, True), (28.0, True), (32.0, True), (30.0, False), (28.0, False), (32.0, False), (34.0, True))
+# Points with an off window first, as the money-saving governor will run with off windows; 31 and
+# 33 °C fill the grid once the others have a test day in the band, instead of repeats
+# (principal, 2026-12-22).
+POINTS = ((30.0, True), (28.0, True), (32.0, True), (34.0, True), (30.0, False), (28.0, False), (32.0, False),
+          (31.0, True), (33.0, True))
 # From 7 °C up 34 °C goes first, where the water is expected to settle below its stop limit
 # (principal, 2026-12-22); one test day per point and band is enough.
-POINTS_MILD = ((34.0, True),) + POINTS[:-1]
+POINTS_MILD = ((34.0, True),) + tuple(p for p in POINTS if p != (34.0, True))
 
 
 def points_for(band_index):

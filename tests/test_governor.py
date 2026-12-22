@@ -666,6 +666,24 @@ class TestChoose(unittest.TestCase):
             test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
             self.assertEqual(test["leaving_water_c"], first, mean)
 
+    def test_window_points_before_those_without_then_31_and_33(self):  # principal, 2026-12-22
+        sh = self.fake(5.0, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        done = {}
+        for expected in ((30.0, 6), (28.0, 6), (32.0, 6), (34.0, 6), (30.0, 0), (28.0, 0), (32.0, 0),
+                         (31.0, 6), (33.0, 6)):
+            test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), done, TZ)
+            self.assertEqual((test["leaving_water_c"], test["off_h"]), expected)
+            done[(test["leaving_water_c"], test["off_h"] > 0, 0)] = 1
+
+    def test_order_from_7_c(self):
+        sh = self.fake(8.9, lambda on, shift: np.full(self.plan.HOURS, 20.0))
+        done = {}
+        for expected in ((34.0, 6), (30.0, 6), (28.0, 6), (32.0, 6), (30.0, 0), (28.0, 0), (32.0, 0),
+                         (31.0, 6), (33.0, 6)):
+            test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), done, TZ)
+            self.assertEqual((test["leaving_water_c"], test["off_h"]), expected)
+            done[(test["leaving_water_c"], test["off_h"] > 0, 1)] = 1
+
     def test_34_c_too_warm_then_the_next(self):
         sh = self.fake(8.9, lambda on, shift: np.full(self.plan.HOURS, 23.5 if shift.max() >= 8 else 20.0))
         test, _ = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)), {}, TZ)
