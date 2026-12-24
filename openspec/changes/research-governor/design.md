@@ -4,7 +4,7 @@
 
 See proposal.md for why. Today nothing in the project writes to a device. The `shadow` service reads Home Assistant's recorder read-only, estimates the house's state every hour (`estimate` in `shadow/shadow.py`) and plans with the house model (`tools/house_model`). The collector already calls Home Assistant's REST API with the long-lived token `HA_TOKEN` from `.env`, read-only. Notifications go to Home Assistant's notify group `energymanager` (`homeassistant/packages/alerts.yaml`).
 
-Seen on the host (2026-12-19): `number.altherma_austrittswasser_offset` takes −10 to +10 in steps of 1; daikin_onecta v6 exposes no counter of calls left, only a disabled sensor "retry after". The unit's own shift schedule steps at 00:00, 10:00, 11:00, 15:00, 18:00 and 22:00 (`BASELINE_SHIFTS` in `tools/house_model/unit.py`). The heating curve is 37 °C at −6 °C and 25 °C at +10 °C, so 28–32 °C at 5–12 °C outdoors needs shifts of about −1 to +7.
+Seen on the host (2026-12-19): `number.altherma_austrittswasser_offset` takes −10 to +10 in steps of 1; daikin_onecta v6 exposes no counter of calls left, only a disabled sensor "retry after". The unit's own shift schedule steps at 00:00, 10:00, 11:00, 15:00, 18:00 and 22:00 (`BASELINE_SHIFTS` in `tools/house_model/unit.py`). From 2026-12-24 it has one step, shift 0 at 00:00 (`UNIT_SHIFTS`; principal): the other steps interrupted test days. The old schedule stays the benchmark. A stopped governor's shift is now reset at most a day later; the estimate of writes in decision 5 counted six steps. The heating curve is 37 °C at −6 °C and 25 °C at +10 °C, so 28–32 °C at 5–12 °C outdoors needs shifts of about −1 to +7.
 
 ## Goals / Non-Goals
 

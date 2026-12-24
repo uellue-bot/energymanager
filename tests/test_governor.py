@@ -138,13 +138,14 @@ class TestGovernor(unittest.TestCase):
         self.assertEqual(self.ha.calls, [("set_value", 5)] * 3)  # 13:00, 13:15 and the first
         self.assertEqual(self.events("stopped"), [])
 
-    def test_schedule_step_at_15_rewritten_once(self):
+    def test_a_change_at_15_written_back_once(self):
         self.put(a_test(30.0))
         self.run_minutes(at(12, 0), 1)
-        self.ha.states[writer.SHIFT] = {"state": "1.0"}  # the schedule's 15:00 step
+        self.ha.states[writer.SHIFT] = {"state": "1.0"}  # the unit or someone, outside a schedule step
         self.run_minutes(at(15, 1), 40)
         self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
         self.assertEqual(self.events("stopped"), [])
+        self.assertEqual(len(self.events("overwritten")), 1)
 
     def test_heating_switched_on_in_the_window_is_switched_off_again(self):
         self.put(a_test(30.0, off_h=4))
@@ -398,11 +399,12 @@ class TestGovernor(unittest.TestCase):
 
     def test_other_value_within_the_schedule_window_written_over(self):  # S1, principal 2026-12-21
         self.put(a_test(30.0))
-        self.run_minutes(at(9, 50), 1)
-        self.ha.states[writer.SHIFT] = {"state": "-3.0"}  # neither the 10:00 step's 0 nor the governor's 5
-        self.run_minutes(at(10, 5), 2)
+        self.run_minutes(at(0, 0), 1)
+        self.ha.states[writer.SHIFT] = {"state": "-3.0"}  # neither the 00:00 step's 0 nor the governor's 5
+        self.run_minutes(at(0, 5), 2)
         self.assertEqual(self.ha.calls, [("set_value", 5), ("set_value", 5)])
         self.assertEqual(self.events("stopped"), [])
+        self.assertEqual(self.events("overwritten"), [])  # the window's write, not a write-back
 
     def test_deselected_just_before_a_write(self):  # S2
         self.put(a_test(30.0))
@@ -562,7 +564,7 @@ class TestGovernor(unittest.TestCase):
             self.skipTest("jax not installed")
         sys.path.insert(0, str(ROOT / "tools" / "house_model"))
         import unit
-        self.assertEqual(g.SCHEDULE, dict(unit.BASELINE_SHIFTS))
+        self.assertEqual(g.SCHEDULE, dict(unit.UNIT_SHIFTS))
         self.assertEqual(g.SCHEDULE_STEPS, tuple(g.SCHEDULE))
 
 

@@ -37,8 +37,12 @@ PER_HOUR = 12
 # The unit's weather-dependent curve ([1-00]..[1-03], read 2026-11-23): 37 °C leaving water
 # at -6 °C outdoors, 25 °C at +10 °C, flat beyond.
 CURVE = ((-6.0, 37.0), (10.0, 25.0))
-# The daily shift schedule as it ran (requirements, today's operation): local start, shift.
+# The daily shift schedule as it ran until 2026-12-23 (requirements, today's operation): local start, shift.
+# It stays the benchmark the optimizer is compared against (principal, 2026-12-24).
 BASELINE_SHIFTS = ((0, -2.0), (10, 0.0), (11, 3.0), (15, 1.0), (18, 0.0), (22, -1.0))
+# The unit's own schedule from 2026-12-24: one step, shift 0 at 00:00 (principal, 2026-12-24). The other
+# steps interrupted the governor's tests; this one still resets the shift once a day as the fallback.
+UNIT_SHIFTS = ((0, 0.0),)
 
 
 def curve(outdoor):

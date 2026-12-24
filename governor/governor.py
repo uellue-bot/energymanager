@@ -83,9 +83,9 @@ LOOP_S = 60
 # Home Assistant stamps the time the research governor was last selected (governor.yaml);
 # restored across restarts, unlike the selector's last_changed.
 SELECTED_AT = "input_datetime.heat_pump_research_selected"
-# The unit's own daily shift schedule (tools/house_model/unit.py BASELINE_SHIFTS, checked by a test):
+# The unit's own daily shift schedule (tools/house_model/unit.py UNIT_SHIFTS, checked by a test):
 # local hour -> shift. Within the window after a step, the step's value is the schedule's.
-SCHEDULE = {0: -2.0, 10: 0.0, 11: 3.0, 15: 1.0, 18: 0.0, 22: -1.0}
+SCHEDULE = {0: 0.0}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS selection (time TEXT NOT NULL, value TEXT NOT NULL);
@@ -217,6 +217,16 @@ class Record:
 
 # --- choosing a test -------------------------------------------------------------------------
 
+def schedule_shift(local):
+    """The shift the unit's own schedule sets at this local time."""
+    steps = sorted(SCHEDULE.items())
+    shift = steps[-1][1]
+    for hour, s in steps:
+        if local.hour >= hour:
+            shift = s
+    return shift
+
+
 def shift_for(leaving_water_c, outdoor_c, curve):  # for the plan; holding uses Governor.desired
     """The whole-degree shift that brings the curve's value to leaving_water_c, within range."""
     return int(np.clip(np.round(leaving_water_c - float(curve(outdoor_c))), *writer.SHIFT_RANGE))
@@ -242,7 +252,7 @@ def choose(shadow, sources, now, test_days, tz):
     if not QUALIFY_C[0] <= mean <= QUALIFY_C[1]:
         return None, f"forecast daily mean {mean:.1f} °C, outside {QUALIFY_C[0]:.0f}..{QUALIFY_C[1]:.0f} °C"
     hours = [(start + dt.timedelta(hours=h)).astimezone(tz) for h in range(plan.HOURS)]
-    regular = np.array([unit.baseline_shift(h) for h in hours])
+    regular = np.array([schedule_shift(h) for h in hours])  # what the unit runs before the test day
     cands, keys = [], []
     for lw, window in POINTS:
         shift = regular.copy()
@@ -292,7 +302,7 @@ def choose(shadow, sources, now, test_days, tz):
 
 # --- holding a test --------------------------------------------------------------------------
 
-SCHEDULE_STEPS = (0, 10, 11, 15, 18, 22)  # the unit's own shift schedule, local hours
+SCHEDULE_STEPS = tuple(SCHEDULE)  # the unit's own shift schedule, local hours
 
 
 def in_schedule_window(local):
