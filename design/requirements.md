@@ -285,6 +285,7 @@ Decides: Dieter Weber. Builds: Dieter Weber with agents. Pays: Dieter Weber (own
 
 ## Open questions
 
+- The 2 °C margin below the settling point (S4b): a limit the optimizer plans within, or left to the calibrated COP function. For the principal; resolves S4b; deferred until more COP data are in and the adjusted unit model is built ("We can discuss this in more details once we have more COP data", principal, 2026-12-24).
 - A second Onecta application for the governor, with its own quota: whether Daikin counts per application and its terms allow it. For the principal (registers it in Daikin's developer portal); resolves S4a write budget; deferred until the governor hits the call limits.
 
 - How the planned wood stove's heat input is measured (a sensor, no routine human interaction). For the principal; resolves 2.2; deferred until the stove is installed.
