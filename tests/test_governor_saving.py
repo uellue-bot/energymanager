@@ -1,0 +1,324 @@
+"""Tests for governor/saving.py (spec heat-pump-governor, change money-saving-governor): the
+plan's hour is carried out and nothing else (E38), the limits at the write (E39), no plan
+(E40), carrying on by itself (E41), the dry run (E42), the write budget (E36) and a failed
+write (E34). Stubs stand in for Home Assistant and the shadow service's record. Needs numpy
+(governor.py imports it): skipped without, as the other governor tests."""
+
+import datetime as dt
+import importlib.util
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+HAVE_NUMPY = importlib.util.find_spec("numpy") is not None
+if HAVE_NUMPY:
+    sys.path.insert(0, str(ROOT / "governor"))
+    import governor as g
+    import saving
+    import writer
+
+UTC = dt.timezone.utc
+TZ = ZoneInfo("Europe/Berlin")
+T0 = dt.datetime(2026, 12, 29, 10, 0, tzinfo=UTC)  # 11:00 local
+MARGIN = 2.9
+
+
+def curve(t):
+    return min(37.0, max(25.0, 37.0 + (25.0 - 37.0) * (t + 6.0) / 16.0))
+
+
+class StubHA:
+    def __init__(self, selection="Money-saving governor", heating="off", shift="0.0", outdoor="6.0",
+                 changed=T0 - dt.timedelta(days=1)):
+        self.states = {saving.SELECTOR: {"state": selection}, saving.OUTDOOR: {"state": outdoor},
+                       writer.SHIFT: {"state": shift},
+                       writer.HEATING: {"state": heating, "last_changed": changed.isoformat()}}
+        self.calls, self.notes, self.alive, self.fail = [], [], [], False
+
+    def state(self, entity):
+        return self.states[entity]
+
+    def call(self, domain, service, data):
+        if domain == "notify":
+            self.notes.append(data["message"])
+            return
+        if domain == "input_datetime":
+            self.alive.append(data["timestamp"])
+            return
+        if self.fail:
+            raise OSError("Onecta refuses")
+        self.calls.append((service, data.get("value", data.get("hvac_mode"))))
+        if "value" in data:
+            self.states[data["entity_id"]] = {"state": str(float(data["value"]))}
+        else:
+            self.states[data["entity_id"]] = {"state": data["hvac_mode"], "last_changed": self.clock().isoformat()}
+
+
+def a_plan(made_at, steps, floor_c=20.0):
+    """steps: (on, shift) per hour from the hour made_at lies in."""
+    start = made_at.replace(minute=0, second=0, microsecond=0)
+    return (saving.iso(start), saving.iso(made_at), None, json.dumps({
+        "steps": [{"start": saving.iso(start + dt.timedelta(hours=h)), "on": on, "shift_k": shift}
+                  for h, (on, shift) in enumerate(steps)],
+        "estimate": {} if floor_c is None else {"floor_c": floor_c}}))
+
+
+@unittest.skipUnless(HAVE_NUMPY, "numpy not installed")
+class TestSaving(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.record = g.Record(str(Path(self.dir.name) / "governor.sqlite"), TZ)
+        self.plans = str(Path(self.dir.name) / "shadow.sqlite")
+        conn = sqlite3.connect(self.plans)
+        conn.execute("CREATE TABLE plan (start TEXT PRIMARY KEY, made_at TEXT NOT NULL, missing TEXT, payload TEXT)")
+        conn.commit()
+        conn.close()
+        self.now = T0
+        self.make()
+
+    def make(self, dry_run=False, **ha):
+        self.ha = StubHA(**ha)
+        self.ha.clock = lambda: self.now
+        self.saver = saving.Saver(self.ha, self.record, lambda: sqlite3.connect(self.plans), TZ, curve, MARGIN,
+                                  dry_run=dry_run, sleep=lambda s: None, clock=lambda: 0.0)
+
+    def tearDown(self):
+        self.record.conn.close()
+        self.dir.cleanup()
+
+    def put(self, *plan):
+        conn = sqlite3.connect(self.plans)
+        conn.execute("INSERT OR REPLACE INTO plan VALUES (?, ?, ?, ?)", plan)
+        conn.commit()
+        conn.close()
+
+    def run_minutes(self, start, minutes):
+        for m in range(minutes):
+            self.now = start + dt.timedelta(minutes=m)
+            self.saver.tick(self.now)
+
+    def events(self, kind):
+        return [json.loads(d) for (d,) in self.record.conn.execute("SELECT detail FROM event WHERE kind = ?", (kind,))]
+
+    def hours(self):
+        return self.record.conn.execute("SELECT plan_on, plan_shift, shift, floor_c, limited, dry_run FROM hour").fetchall()
+
+    # --- carrying out the plan ---
+
+    def test_an_hour_with_heating_on(self):  # E38
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 30)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+        self.assertEqual(self.hours(), [(1, 2.0, 2, None, None, 0)])
+        self.assertEqual(len(self.ha.alive), 30)
+
+    def test_an_hour_with_heating_off_leaves_the_shift(self):
+        self.make(heating="heat", shift="3.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 3.0), (0, -1.5)]))
+        self.run_minutes(T0, 30)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    def test_nothing_to_change_writes_nothing(self):
+        self.make(heating="heat", shift="2.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 2.0), (1, 2.0)]))
+        self.run_minutes(T0, 30)
+        self.assertEqual(self.ha.calls, [])
+
+    def test_the_newest_plan_counts_from_when_it_is_stored(self):
+        self.make(heating="heat", shift="2.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 2.0), (1, 2.0)]))
+        self.run_minutes(T0, 20)
+        self.put(*a_plan(T0 + dt.timedelta(minutes=20), [(0, 0.0)]))
+        self.run_minutes(T0 + dt.timedelta(minutes=20), 5)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    def test_the_units_schedule_resets_the_shift(self):
+        self.make(heating="heat", shift="3.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 3.0), (1, 3.0)]))
+        self.run_minutes(T0, 5)
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}  # the unit's schedule
+        self.run_minutes(T0 + dt.timedelta(minutes=5), 5)
+        self.assertEqual(self.ha.calls, [("set_value", 3)])
+
+    def test_anothers_change_is_written_back_at_most_every_15_minutes(self):
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 3.0), (1, 3.0)]))
+        for m in range(40):
+            self.now = T0 + dt.timedelta(minutes=m)
+            self.ha.states[writer.SHIFT] = {"state": "0.0"}  # someone keeps setting it back
+            self.saver.tick(self.now)
+        self.assertEqual(self.ha.calls, [("set_value", 3)] * 3)  # at minutes 0, 15 and 30
+
+    def test_not_selected_writes_nothing_and_gives_no_sign_of_life(self):
+        self.make(selection="Unit's own control")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 10)
+        self.assertEqual((self.ha.calls, self.ha.alive, self.hours()), ([], [], []))
+
+    # --- limits at the write ---
+
+    def test_a_restart_lowers_the_shift_to_the_screeds_limit(self):  # E39
+        # floor 20 °C, outdoor 6 °C: the curve is 28 °C; the plan asks for 31 °C; 20 + 10 - 2.9 = 27.1
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)], floor_c=20.0))
+        self.run_minutes(T0, 10)
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat")])
+        (row,) = self.hours()
+        self.assertEqual(row[:4], (1, 3.0, -1, 20.0))
+        self.assertIn("screed's limit", row[4])
+
+    def test_after_two_hours_the_plans_shift_is_written(self):  # E39
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0), (1, 3.0), (1, 3.0), (1, 3.0)]))
+        self.run_minutes(T0, 119)
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat")])
+        self.run_minutes(T0 + dt.timedelta(minutes=119), 5)
+        self.assertEqual(self.ha.calls[-1], ("set_value", 3))
+
+    def test_a_restart_from_a_cold_floor_goes_ahead_and_is_recorded(self):  # principal, 2026-12-28, item 208
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)], floor_c=17.0))
+        self.run_minutes(T0, 5)
+        # the limit allows 24.1 °C; the unit's lowest target is 25 °C: shift -3 at a curve of 28 °C
+        self.assertEqual(self.ha.calls, [("set_value", -3), ("set_hvac_mode", "heat")])
+        self.assertIn("not kept", self.hours()[0][4])
+
+    def test_heating_switched_on_by_someone_else_is_limited_from_the_floor_before(self):
+        self.make(heating="heat", shift="0.0", changed=T0 - dt.timedelta(minutes=50))
+        self.put(*a_plan(T0 - dt.timedelta(minutes=100), [(0, 0.0)], floor_c=19.0))   # before the restart
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 5.0), (1, 5.0)], floor_c=23.0))  # after it
+        self.run_minutes(T0, 5)
+        self.assertEqual(self.ha.calls, [("set_value", -2)])  # 19 + 10 - 2.9 - 28 = -1.9
+
+    def test_no_floor_estimate_means_no_write(self):
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)], floor_c=None))
+        self.run_minutes(T0, 5)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(self.ha.alive, [])
+        self.assertEqual(self.events("saving cannot control")[0]["kind"], "plan")
+
+    def test_limit_shift(self):
+        self.assertEqual(saving.limit_shift(12.0, 28.0), (12, 9, "shift +12 outside what the unit takes, +9 written"))
+        self.assertEqual(saving.limit_shift(-3.4, 25.0)[:2], (-3, 0))   # at 10 °C outdoors the curve is the minimum
+        self.assertEqual(saving.limit_shift(2.5, 28.0), (3, 3, None))
+        self.assertEqual(saving.limit_shift(-2.5, 28.0), (-2, -2, None))
+        self.assertEqual(saving.limit_shift(3.0, 28.0, cap=-1)[:2], (-1, -1))
+        self.assertEqual(saving.restart_cap(20.0, 28.0, 2.9), -1)
+
+    def test_the_shift_does_not_follow_the_outdoor_sensors_noise(self):
+        self.make(heating="heat", shift="0.0", outdoor="8.0")   # curve 26.5: the lowest shift is -1
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, -3.0), (1, -3.0)]))
+        for m, outdoor in enumerate(("8.0", "8.7", "8.0", "8.7", "8.0", "7.3", "8.7")):
+            self.now = T0 + dt.timedelta(minutes=20 * m)
+            self.ha.states[saving.OUTDOOR] = {"state": outdoor}
+            self.put(*a_plan(self.now - dt.timedelta(minutes=40), [(1, -3.0), (1, -3.0)]))
+            self.saver.tick(self.now)
+        # -1 at 8.0 °C, kept at 8.7 °C (0 would be the bound) and back; -2 once 7.3 °C allows it
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_value", -2)])
+
+    # --- without a plan, failures, carrying on ---
+
+    def test_an_hour_without_a_new_plan_follows_the_last_one(self):  # principal, 2026-12-28, item 214
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=100), [(1, 0.0), (1, 0.0), (0, 0.0)]))
+        self.run_minutes(T0, 5)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    def test_no_plan_for_three_hours_stops_the_writes_and_a_new_plan_resumes_them(self):  # E40
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=181), [(1, 0.0), (1, 0.0), (1, 0.0), (0, 0.0)]))
+        self.run_minutes(T0, 10)
+        self.assertEqual((self.ha.calls, self.ha.alive), ([], []))
+        self.assertEqual([e["kind"] for e in self.events("saving cannot control")], ["plan"])  # once, not each minute
+        self.put(*a_plan(T0 + dt.timedelta(minutes=10), [(0, 0.0)]))
+        self.run_minutes(T0 + dt.timedelta(minutes=10), 3)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+        self.assertEqual(self.events("saving carried on"), [{"after": "plan"}])
+        self.assertEqual(len(self.ha.alive), 3)
+
+    def test_a_failed_write_is_tried_again_at_the_next_full_hour(self):  # E34
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0), (1, 2.0)]))
+        self.ha.fail = True
+        self.run_minutes(T0 + dt.timedelta(minutes=5), 55)
+        rows = self.record.conn.execute("SELECT result FROM write").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0][0].startswith("failed"))
+        self.assertEqual((len(self.ha.notes), self.ha.alive), (1, []))
+        self.ha.fail = False
+        self.run_minutes(T0 + dt.timedelta(minutes=60), 2)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+        self.assertEqual(self.events("saving carried on"), [{"after": "write"}])
+
+    def test_writes_that_keep_failing_notify_once(self):
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0)] + [(1, 2.0)] * 4))
+        self.ha.fail = True
+        self.run_minutes(T0, 150)
+        self.assertEqual(self.record.conn.execute("SELECT count(*) FROM write").fetchone()[0], 3)  # 11:00, 12:00, 13:00
+        self.assertEqual(len(self.ha.notes), 1)
+
+    def test_the_41st_write_is_refused_until_the_next_day(self):  # E36
+        self.make(heating="heat", shift="0.0")
+        for i in range(writer.MAX_WRITES):
+            self.record.write(T0 - dt.timedelta(minutes=i + 1), writer.SHIFT, 1.0, "done")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 30)
+        self.assertEqual((self.ha.calls, self.ha.alive, len(self.ha.notes)), ([], [], 1))
+        self.assertEqual(self.events("saving cannot control")[0]["kind"], "budget")
+        midnight = dt.datetime(2026, 12, 30, tzinfo=TZ).astimezone(UTC)
+        self.put(*a_plan(midnight - dt.timedelta(minutes=40), [(1, 2.0), (1, 2.0)]))
+        self.run_minutes(midnight, 2)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+
+    def test_the_budget_counts_the_research_governors_writes_too(self):
+        self.assertIs(self.saver.record, self.record)  # one table of writes for both
+
+    def test_unreadable_inputs_give_no_sign_of_life_and_resume(self):  # E41, seen from the governor
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.ha.states[saving.OUTDOOR] = {"state": "unavailable"}
+        self.run_minutes(T0, 5)
+        self.assertEqual((self.ha.calls, self.ha.alive), ([], []))
+        self.ha.states[saving.OUTDOOR] = {"state": "6.0"}
+        self.run_minutes(T0 + dt.timedelta(minutes=5), 2)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+        self.assertEqual(len(self.ha.alive), 2)
+
+    def test_a_new_service_carries_on_at_the_plans_hour(self):  # E41
+        self.make(heating="heat", shift="0.0")  # the safe state: on, shift 0
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (0, 0.0)]))
+        self.run_minutes(T0, 2)
+        self.assertEqual(self.ha.calls, [("set_hvac_mode", "off")])
+
+    # --- dry run ---
+
+    def test_a_dry_run_keeps_the_safe_state_away_even_without_a_plan(self):  # E42
+        self.make(dry_run=True)
+        self.run_minutes(T0, 10)  # no plan at all
+        self.assertEqual((self.ha.calls, len(self.ha.alive)), ([], 10))
+
+    def test_a_dry_run_changes_nothing_at_the_unit(self):  # E42
+        self.make(dry_run=True)
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)]))
+        self.run_minutes(T0, 30)
+        self.assertEqual((self.ha.calls, len(self.ha.alive)), ([], 30))
+        rows = self.record.conn.execute("SELECT entity, value, result FROM write").fetchall()
+        self.assertEqual(rows, [(writer.SHIFT, "-1.0", "dry run"), (writer.HEATING, "heat", "dry run")])
+        self.assertEqual(self.hours()[0][5], 1)
+
+    def test_dry_run_switches_are_apart(self):
+        for value, dry in ((None, True), ("", True), ("1", True), ("0", False)):
+            env = {} if value is None else {"EM_MONEY_SAVING_DRY_RUN": value}
+            self.assertEqual(g.dry_run_from(env | {"EM_GOVERNOR_DRY_RUN": "0"}, "EM_MONEY_SAVING_DRY_RUN"), dry)
+        self.assertTrue(g.dry_run_from({"EM_MONEY_SAVING_DRY_RUN": "0"}))
+
+    def test_the_same_names_as_the_governor(self):
+        self.assertEqual((saving.SELECTOR, saving.SAVING, saving.OUTDOOR), (g.SELECTOR, g.SAVING, g.OUTDOOR))
+
+
+if __name__ == "__main__":
+    unittest.main()

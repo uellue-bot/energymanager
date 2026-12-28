@@ -166,6 +166,7 @@ class PlannerWithUnitModel(unittest.TestCase):
                            np.full(plan.HOURS, 0.4), np.full(plan.HOURS, 2.0))
         state = plan.State(np.array([24.0, 21.5, 24.0, 21.0]), 0.5, 0.5)
         pl = plan.Planner(P, U, cfg, simulate=um.simulate, **plan.WIDE).make(fc, state, np.zeros(plan.HOURS))
+        self.assertTrue((np.abs(pl["shift"]) <= 10).all())  # what the unit's shift takes
         target = 25.0 + pl["shift"]
         self.assertTrue((target >= cfg["limits"]["leaving_water_min_c"] - 1e-9).all())
         self.assertTrue((target <= cfg["limits"]["leaving_water_max_c"] + 1e-9).all())

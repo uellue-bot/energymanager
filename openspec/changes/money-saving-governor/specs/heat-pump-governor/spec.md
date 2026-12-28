@@ -116,7 +116,7 @@ After it could not control, the money-saving governor SHALL carry on with the pl
 
 ### Requirement: Dry run of the money-saving governor
 
-The money-saving governor SHALL make no write unless its own dry-run switch is set to off; in a dry run it SHALL record every write it would make, and the safe state SHALL not be applied. The research governor's dry-run switch SHALL not affect it, nor the reverse.
+The money-saving governor SHALL make no write unless its own dry-run switch is set to off; in a dry run it SHALL record every write it would make, and the safe state SHALL not be applied while its service runs. The research governor's dry-run switch SHALL not affect it, nor the reverse.
 
 #### Scenario: Selected in a dry run (E42)
 - **WHEN** the principal selects the money-saving governor while its dry run is on

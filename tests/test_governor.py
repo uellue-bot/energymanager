@@ -200,12 +200,13 @@ class TestGovernor(unittest.TestCase):
                                 (writer.HEATING, "heat", "dry run")])
         self.assertEqual(self.events("stopped"), [])
 
-    def test_saving_governor_not_available(self):  # principal, 2026-12-19
+    def test_research_governor_writes_nothing_while_the_saving_governor_is_selected(self):
         self.ha.select(g.SAVING, at(9, 0))
         self.put(a_test(30.0))
         self.run_minutes(at(9, 0), 5)
         self.assertEqual(self.ha.calls, [])
-        self.assertEqual(len(self.ha.notes), 1)
+        self.assertEqual(self.ha.notes, [])
+        self.assertEqual(self.record.last_selection(), g.SAVING)
 
     def test_choice_recorded_and_announced(self):
         chosen = a_test(28.0, off_h=5)

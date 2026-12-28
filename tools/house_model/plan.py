@@ -34,13 +34,14 @@ MAX_OFF_WINDOWS = 2
 OFF_LENGTHS = range(1, 7)
 SWEEPS = 3
 # A family limited only by the unit's range and whole hours (principal, 2026-12-28): any
-# target from 25 to 37 °C (the shift from -12 to +12 K around the curve, clipped to the
-# unit's limits), chosen for 6 h, then 3 h, then single hours; off windows of 1 to 24 h,
+# target from 25 to 37 °C that a shift the unit takes can give (-10 to +10 K around the
+# curve, clipped to the unit's limits; change money-saving-governor, design decision 3:
+# every plan can be written as it is), chosen for 6 h, then 3 h, then single hours; off windows of 1 to 24 h,
 # added until none pays or there are 8 (adjacent ones join, so room heating may stay off for
 # the whole plan). The plan's shift is given as the one in effect: the clipped target minus
 # the curve. Planner(..., **WIDE). One plan takes about 0.5 to 1.5 minutes on a desktop
 # processor against about 10 s for the default family.
-WIDE = {"shifts": np.arange(-12.0, 13.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25),
+WIDE = {"shifts": np.arange(-10.0, 11.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25),
         "effective_shift": True}
 
 

@@ -285,6 +285,27 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
                               {"start": "2026-12-21T03:00:00Z", "leaving_water_c": 30.0, "dining_c": 18.9}])
         self.assertEqual(shadow.governor_tests(None), {})
 
+    def test_money_saving_days_from_the_record(self):  # change money-saving-governor; principal, 2026-12-20
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "governor.sqlite"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE test (day TEXT, chosen_at TEXT, leaving_water_c REAL, off_h INT,"
+                       " forecast_mean_c REAL, plan TEXT, dry_run INT)")
+            db.execute("CREATE TABLE event (time TEXT, day TEXT, kind TEXT, detail TEXT)")
+            db.execute("CREATE TABLE hour (time TEXT, step TEXT, plan_made_at TEXT, plan_on INT, plan_shift REAL,"
+                       " shift INT, floor_c REAL, limited TEXT, dry_run INT)")
+            db.execute("INSERT INTO test VALUES ('2026-12-30', '2026-12-29T17:30:00Z', 30.0, 0, 9.0, '{}', 0)")
+            for step, dry in (("2026-12-29T23:00:00Z", 1), ("2026-12-30T00:00:00Z", 1),   # 30 Dec local, dry
+                              ("2026-12-31T10:00:00Z", 1), ("2026-12-31T10:00:00Z", 0),   # the same hour twice
+                              ("2026-12-31T11:00:00Z", 0)):
+                db.execute("INSERT INTO hour VALUES ('', ?, '', 1, 0.0, 0, NULL, NULL, ?)", (step, dry))
+            db.commit()
+            db.close()
+            self.assertEqual(shadow.governor_tests(str(path)),
+                             {"2026-12-30": "30 °C (planned or running); money-saving governor, 2 h (dry run)",
+                              "2026-12-31": "money-saving governor, 2 h"})
+
     def test_control_by_day(self):  # principal, 2026-12-20
         import tempfile
         with tempfile.TemporaryDirectory() as d:

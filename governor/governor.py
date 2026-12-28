@@ -17,6 +17,9 @@ It writes only while Home Assistant's selector input_select.heat_pump_control is
 research governor. Environment: EM_HA_URL, EM_HA_CAFILE, HA_TOKEN, EM_HA_DB, EM_ARCHIVE_DB,
 EM_COLLECTOR_DB (read), EM_GOVERNOR_DB (its record), EM_GOVERNOR_DRY_RUN (1: record the writes,
 make none).
+
+The same service runs the money-saving governor (saving.py) while the selector is at it:
+EM_SHADOW_DB (the shadow service's record with the plans, read), EM_MONEY_SAVING_DRY_RUN.
 """
 import datetime as dt
 import json
@@ -32,6 +35,7 @@ sys.path[:0] = [str(ROOT / "shadow"), str(Path(__file__).resolve().parent)]
 
 import numpy as np  # noqa: E402
 
+import saving  # noqa: E402
 import writer  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -128,6 +132,7 @@ class Record:
             with self.conn:
                 self.conn.execute("DROP TABLE test")
         self.conn.executescript(SCHEMA)
+        self.conn.executescript(saving.SCHEMA)
         self.tz = tz
 
     def add(self, table, *values):
@@ -422,9 +427,7 @@ class Governor:
             self.record.add("selection", iso(now), value)
             if self.selection == RESEARCH and test and not self.stopped_at:
                 self.record.event(now, "cut short", {"by": f"selection: {value}"}, today.isoformat())
-            if value == SAVING:  # Home Assistant goes back to the unit's own control (governor.yaml)
-                self.notify("The money-saving governor is not available yet; back to the unit's own control.")
-            self.selection = value
+            self.selection = value  # the money-saving governor has its own pass (saving.py)
         if value != RESEARCH:
             return
         if self.stopped_at:
@@ -586,18 +589,23 @@ class Governor:
             self.record.event(self.now, "finished", {"writes": self.record.writes_on(y)}, y.isoformat())
 
 
-def dry_run_from(env):
-    """Live writes only when EM_GOVERNOR_DRY_RUN is exactly 0; anything else, or nothing, is a dry run."""
-    return env.get("EM_GOVERNOR_DRY_RUN", "1").strip() != "0"
+def dry_run_from(env, name="EM_GOVERNOR_DRY_RUN"):
+    """Live writes only when the switch is exactly 0; anything else, or nothing, is a dry run.
+    The research governor's switch is EM_GOVERNOR_DRY_RUN, the money-saving governor's
+    EM_MONEY_SAVING_DRY_RUN; neither affects the other."""
+    return env.get(name, "1").strip() != "0"
 
 
 def main():
     import shadow
     import unit
+    import unit_model
     env = {"EM_HA_DB": "/ha/home-assistant_v2.db", "EM_ARCHIVE_DB": "/forecasts/forecasts.sqlite",
            "EM_COLLECTOR_DB": "/collector/collector.sqlite", "EM_GOVERNOR_DB": "/data/governor.sqlite",
+           "EM_SHADOW_DB": "/shadow/shadow.sqlite",
            "EM_HA_URL": "http://localhost:8123"} | {k: v for k, v in os.environ.items() if k.startswith("EM_")}
     dry = dry_run_from(env)
+    saving_dry = dry_run_from(env, "EM_MONEY_SAVING_DRY_RUN")
     ha = writer.HomeAssistant(env["EM_HA_URL"], os.environ["HA_TOKEN"], env.get("EM_HA_CAFILE") or None)
     record = Record(env["EM_GOVERNOR_DB"], shadow.TZ)
     sh = shadow.Shadow()
@@ -612,8 +620,15 @@ def main():
                 s.close()
 
     gov = Governor(ha, record, shadow.TZ, curve, dry_run=dry, wall=lambda: dt.datetime.now(UTC))
+    # the money-saving governor: the margin by which the water settles above a target is the
+    # unit model's, as in the plan (unit_model.simulate)
+    u = unit_model.load()[1]
+    saver = saving.Saver(ha, record, lambda: shadow.ro(env["EM_SHADOW_DB"]), shadow.TZ, curve,
+                         u["cycle_frac"] * unit_model.OVERSHOOT_K, dry_run=saving_dry,
+                         wall=lambda: dt.datetime.now(UTC))
     print(f"governor: started{' (dry run)' if dry else ''}"
-          f"{', stopped since ' + iso(gov.stopped_at) if gov.stopped_at else ''}", flush=True)
+          f"{', stopped since ' + iso(gov.stopped_at) if gov.stopped_at else ''}"
+          f"; money-saving governor{' (dry run)' if saving_dry else ''}", flush=True)
     while True:
         now = dt.datetime.now(UTC)
         try:
@@ -623,6 +638,12 @@ def main():
             if gov.selection == RESEARCH and not gov.stopped_at:
                 gov.now = now
                 gov.stop("an unexpected error, see the service's log")
+        try:
+            saver.tick(now)
+        except Exception:
+            # nothing more is written this pass and no sign of life is given: Home Assistant
+            # puts the unit into its safe state if this lasts 30 minutes
+            print(f"{iso(now)} money-saving governor failed:\n{traceback.format_exc()}", flush=True)
         time.sleep(LOOP_S)
 
 

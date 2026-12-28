@@ -272,7 +272,8 @@ class Shadow:
         regular_lw = (self.target_hourly(fc, state, {"on": np.ones(plan.HOURS), "shift": regular_shift})
                       if self.u else None)
         return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
-                       {"dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
+                       {"floor_c": float(house.floor_temperature(xs[-1])),  # for the governor's limit at the write
+                        "dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
                         "corridor_model_c": float(obs[1]),
                         "corridor_measured_c": float(y[np.flatnonzero(np.isfinite(y[:, 1]))[-1], 1])
                         if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0], regular_lw=regular_lw)
@@ -362,11 +363,30 @@ def governor_tests(path):
     try:
         ends = {day: kind for day, kind in conn.execute(
             "SELECT day, kind FROM event WHERE kind IN ('finished', 'stopped', 'cut short') ORDER BY rowid")}
-        return {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") + (" (dry run)" if dry else "") +
-                     ("" if ends.get(day) == "finished" else f" ({ends.get(day, 'planned or running')})")
-                for day, lw, off, dry in conn.execute(f"SELECT day, leaving_water_c, off_h, dry_run FROM ({GOVERNOR_CURRENT})")}
+        out = {day: f"{lw:.0f} °C" + (f", {off} h off" if off else "") + (" (dry run)" if dry else "") +
+                    ("" if ends.get(day) == "finished" else f" ({ends.get(day, 'planned or running')})")
+               for day, lw, off, dry in conn.execute(f"SELECT day, leaving_water_c, off_h, dry_run FROM ({GOVERNOR_CURRENT})")}
+        for day, label in saving_days(conn).items():
+            out[day] = f"{out[day]}; {label}" if day in out else label
+        return out
     finally:
         conn.close()
+
+
+def saving_days(conn):
+    """The local days on which the money-saving governor carried out the plan (change
+    money-saving-governor): {local date: "money-saving governor, 14 h"}, " (dry run)" if no
+    hour of the day was live. Empty for a record from before it."""
+    try:
+        rows = conn.execute("SELECT step, min(dry_run) FROM hour GROUP BY step").fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    days = {}
+    for step, dry in rows:
+        day = utc(step).astimezone(TZ).date().isoformat()
+        n, d = days.get(day, (0, 1))
+        days[day] = (n + 1, min(d, dry))
+    return {day: f"money-saving governor, {n} h" + (" (dry run)" if dry else "") for day, (n, dry) in sorted(days.items())}
 
 
 # The tests that count: per day the newest choice, unless a newer "no test" replaced it

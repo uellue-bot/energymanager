@@ -1,8 +1,13 @@
-# What controls the heat pump's room heating (requirements S4, examples E33, E37; change
-# research-governor). The governor service writes only while the research governor is
-# selected. "Back to the unit" runs here in Home Assistant, so it works while the
-# governor is stopped or down: room heating on, shift 0, the unit's own control selected.
-# The unit's daily shift schedule takes over the shift at its next step.
+# What controls the heat pump's room heating (requirements S4, examples E33, E37; changes
+# research-governor and money-saving-governor). The governor service writes only while one
+# of the two governors is selected. "Back to the unit" runs here in Home Assistant, so it
+# works while the governor is stopped or down: room heating on, shift 0, the unit's own
+# control selected. The unit's daily shift schedule takes over the shift at its next step.
+#
+# The money-saving governor's safe state (E40, E41; principal, 2026-12-28) is applied here
+# too: when it is selected and has given no sign of life for 30 minutes, the shift goes to
+# 0 and room heating on in the heating period (1 October to 30 April), off outside it. The
+# selection stays, and the governor carries on by itself.
 
 input_select:
   heat_pump_control:
@@ -22,6 +27,19 @@ input_datetime:
     name: Research governor selected at
     has_date: true
     has_time: true
+  # The money-saving governor's sign of life: stamped by the governor service each minute
+  # in which it controls (in a dry run: each minute it runs while selected).
+  heat_pump_saving_alive:
+    name: Money-saving governor alive at
+    has_date: true
+    has_time: true
+
+input_boolean:
+  # On from the safe state being applied until the governor gives a sign of life again, so
+  # that the safe state is written once per outage and not every five minutes.
+  heat_pump_saving_safe_state:
+    name: Money-saving governor in the safe state
+    icon: mdi:shield-home-outline
 
 script:
   heat_pump_back_to_unit:
@@ -44,19 +62,15 @@ script:
         continue_on_error: true
 
 automation:
-  # Selecting the unit's own control by hand does the same as the button. So does the
-  # money-saving governor while it does not exist, so that room heating is never left off
-  # by a test without anyone controlling it. While the script runs (it selects first), this
-  # does not fire it a second time.
+  # Selecting the unit's own control by hand does the same as the button. While the script
+  # runs (it selects first), this does not fire it a second time.
   - id: energymanager_unit_control_selected
     alias: Heat pump back to the unit when selected
     mode: single
     triggers:
       - trigger: state
         entity_id: input_select.heat_pump_control
-        to:
-          - "Unit's own control"
-          - "Money-saving governor"
+        to: "Unit's own control"
     conditions:
       - condition: state
         entity_id: script.heat_pump_back_to_unit
@@ -117,6 +131,69 @@ automation:
             actions:
               - action: EM_BACK_TO_UNIT
                 title: Back to the unit
+
+  # The money-saving governor's safe state. Checked every five minutes: selected for more
+  # than 30 minutes (a restart of Home Assistant counts as a new selection here) and no sign
+  # of life for 30 minutes. The writes go on if one fails; the notification comes either way.
+  - id: energymanager_saving_safe_state
+    alias: Heat pump safe state while the money-saving governor cannot control
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+    conditions:
+      - condition: state
+        entity_id: input_select.heat_pump_control
+        state: "Money-saving governor"
+      - condition: state
+        entity_id: input_boolean.heat_pump_saving_safe_state
+        state: "off"
+      - condition: template
+        value_template: >-
+          {% set alive = as_timestamp(states('input_datetime.heat_pump_saving_alive'), 0) %}
+          {% set selected = as_timestamp(states.input_select.heat_pump_control.last_changed, 0) %}
+          {{ as_timestamp(now()) - [alive, selected] | max > 30 * 60 }}
+    actions:
+      - action: input_boolean.turn_on
+        target: {entity_id: input_boolean.heat_pump_saving_safe_state}
+      - action: number.set_value
+        target: {entity_id: number.altherma_austrittswasser_offset}
+        data: {value: 0}
+        continue_on_error: true
+      - action: climate.set_hvac_mode
+        target: {entity_id: climate.altherma_leaving_water_temperature}
+        data:
+          hvac_mode: "{{ 'heat' if now().month >= 10 or now().month <= 4 else 'off' }}"
+        continue_on_error: true
+      - action: notify.energymanager
+        data:
+          title: Money-saving governor
+          message: >-
+            No sign of life from the money-saving governor for 30 minutes. Safe state: shift 0,
+            room heating {{ 'on' if now().month >= 10 or now().month <= 4 else 'off' }}.
+            It carries on by itself when it can; check the unit in the Onecta app.
+          data:
+            actions:
+              - action: EM_BACK_TO_UNIT
+                title: Back to the unit
+
+  # The governor gives a sign of life again: the safe state is over.
+  - id: energymanager_saving_carries_on
+    alias: Heat pump money-saving governor carries on
+    triggers:
+      - trigger: state
+        entity_id: input_datetime.heat_pump_saving_alive
+    conditions:
+      - condition: state
+        entity_id: input_boolean.heat_pump_saving_safe_state
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target: {entity_id: input_boolean.heat_pump_saving_safe_state}
+      - action: notify.energymanager
+        data:
+          title: Money-saving governor
+          message: The money-saving governor carries on with the plan.
 
   # Reminder to read the unit's panel figures (E35): Sunday evening, and every evening
   # once the newest complete day is more than 7 days old (the panel's week chart shows
