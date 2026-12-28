@@ -116,13 +116,17 @@ def heat_content(p, x):
 
 
 class Planner:
-    def __init__(self, p, k, cfg):
+    def __init__(self, p, k, cfg, simulate=unit.simulate, stored_heat_cop=None):
+        """k: unit.py's K, or the parameters of another unit model whose simulate() takes the
+        same arguments (unit_model.simulate); stored_heat_cop(outdoor) values the stored heat,
+        by default with house.cop at 30 °C leaving water."""
         self.p, self.k, self.cfg = p, k, cfg
+        self.stored_heat_cop = stored_heat_cop or (lambda outdoor: float(house.cop(p["ETA"], 30.0, outdoor)))
         lim = cfg["limits"]
         self.rise, self.window = lim["restart_rise_max_k"], lim["restart_window_h"]
 
         def run(x0, carry0, drive):
-            xs, q, e, tgt, carry = unit.simulate(p, k, x0, drive, self.rise, self.window, carry0)
+            xs, q, e, tgt, carry = simulate(p, k, x0, drive, self.rise, self.window, carry0)
             return xs, q, e, tgt, carry
 
         self._run = jax.jit(run)
@@ -175,7 +179,7 @@ class Planner:
         """What buying back the heat the house lost over the plan would cost: without this
         term, switching off in the plan's last hours looks free (an end-of-horizon effect)."""
         lost = heat_content(self.p, x_start) - heat_content(self.p, x_end)
-        c = float(house.cop(self.p["ETA"], 30.0, float(np.mean(fc.outdoor[-24:]))))
+        c = self.stored_heat_cop(float(np.mean(fc.outdoor[-24:])))
         return lost * self.cfg["energy"]["import_eur_per_kwh"] / c
 
     def battery_end_cost(self, soc_start, soc_end):

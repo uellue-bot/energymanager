@@ -1,0 +1,128 @@
+"""The heat pump with a minimum power and a settling point, coupled to the house model: the
+unit model of the refit (design/research/house-unit-refit.md). An alternative to unit.py's
+K x (target - floor), which has neither; unit.py stays as it is for the shadow run.
+
+Units: hours, kW, K, °C. The parameters u are a dict (fitted by refit.py, saved in
+house_fit_refit.toml):
+- K: conductance from the leaving water to the floors' top layer (kW/K);
+- q_min, q_min_slope: heat at the compressor's minimum, at 7 °C outdoors, and per K outdoors;
+- q_max, q_max_slope: the most heat the unit gives, likewise;
+- cycle_frac: where the water sits on average, as a share of the overshoot above the target,
+  while the unit stops and starts because its minimum is more than the floor takes;
+- eta, approach: COP = eta x Carnot COP between the condensing temperature (leaving water
+  - 0.2 x delta T + approach / 2) and the evaporating temperature (outdoor - approach / 2);
+- defrost: the share of heat lost to defrosting well below DEFROST_C;
+- aux_kw: electricity while room heating is on, besides the compressor (pump, controls);
+- start_kwh, start_rate: electricity per start, and starts per hour while the unit cycles.
+
+What the unit does at a target (principal, 2026-12-24): at its minimum power the compressor
+gives q_min. The water settles where the floor takes exactly that,
+T_settle = T_floor + q_min / K. Target above it: the unit runs faster to reach the target,
+up to q_max. Target below it, settling point within the overshoot: the water stays at the
+settling point. Settling point above target + overshoot: the unit stops and starts; the
+water averages target + cycle_frac x overshoot. All switches are smoothed (SMOOTH_K) so the
+plan's gradients exist.
+"""
+import jax
+import jax.numpy as jnp
+
+import house
+
+STEP_H = 5 / 60
+FLOW_KW_PER_K = 0.94   # 13.5 l/min of water: kW per K of delta T
+OVERSHOOT_K = 4.0      # [9-04] since 2026-12-19; 2 before
+DEFROST_C = 3.0        # defrosts happen below about 3 °C outdoors
+SMOOTH_K = 0.5         # K, width of the smoothed min and max
+
+
+def smax(a, b, s=SMOOTH_K):
+    return 0.5 * (a + b + jnp.sqrt((a - b) ** 2 + s ** 2))
+
+
+def smin(a, b, s=SMOOTH_K):
+    return 0.5 * (a + b - jnp.sqrt((a - b) ** 2 + s ** 2))
+
+
+def q_min(u, outdoor):
+    return u["q_min"] + u["q_min_slope"] * (outdoor - 7.0)
+
+
+def q_max(u, outdoor):
+    return u["q_max"] + u["q_max_slope"] * (outdoor - 7.0)
+
+
+def settling_point(u, outdoor, floor_c):
+    """The leaving water at which the floor takes the compressor's minimum heat."""
+    return floor_c + q_min(u, outdoor) / u["K"]
+
+
+def cycling(u, outdoor, floor_c, target_c, overshoot=OVERSHOOT_K):
+    """0 to 1: how far the unit is in the stop-and-start regime (settling point above
+    target + overshoot), smoothed over SMOOTH_K."""
+    return jax.nn.sigmoid((settling_point(u, outdoor, floor_c) - target_c - overshoot) / SMOOTH_K)
+
+
+def leaving_water(u, outdoor, floor_c, target_c, overshoot=OVERSHOOT_K):
+    """The leaving water the unit holds (hourly mean, °C) for a target and the floor's state."""
+    reach = smin(target_c, floor_c + q_max(u, outdoor) / u["K"])
+    settle = smin(settling_point(u, outdoor, floor_c), target_c + u["cycle_frac"] * overshoot)
+    return smax(reach, settle)
+
+
+def heat(u, outdoor, floor_c, target_c, overshoot=OVERSHOOT_K):
+    """Heat into the floors (kW) while room heating is on, and the leaving water."""
+    lw = leaving_water(u, outdoor, floor_c, target_c, overshoot)
+    return jnp.maximum(u["K"] * (lw - floor_c), 0.0), lw
+
+
+def cop(u, leaving_water_c, outdoor, heat_kw):
+    """Steady COP for a leaving water, outdoor temperature and heat (defrost included)."""
+    t_cond = leaving_water_c - 0.2 * heat_kw / FLOW_KW_PER_K + 0.5 * u["approach"] + 273.15
+    t_evap = outdoor - 0.5 * u["approach"] + 273.15
+    defrost = u["defrost"] * jax.nn.sigmoid((DEFROST_C - outdoor) / 1.5)
+    return u["eta"] * t_cond / jnp.maximum(t_cond - t_evap, 5.0) * (1 - defrost)
+
+
+def electricity(u, heat_kw, leaving_water_c, outdoor, on, cycling_share):
+    """Electricity (kW) for the heat, with the auxiliaries while on and the starts while cycling."""
+    return (heat_kw / cop(u, leaving_water_c, outdoor, heat_kw)
+            + on * (u["aux_kw"] + cycling_share * u["start_rate"] * u["start_kwh"]))
+
+
+def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoot=OVERSHOOT_K):
+    """Unit and house model in 5-minute steps, as unit.simulate (same drive, carry and restart
+    limit on the target), with this module's unit. Returns the states after each step, the heat
+    and electricity of each step (kW), the leaving water in effect, and the carry at the end."""
+    names = ("outdoor", "pv", "household", "wind", "on", "tank", "target")
+    seq = jnp.stack([jnp.asarray(drive[n], dtype=float) for n in names], axis=1)
+    cap = jnp.inf if rise_max is None else rise_max
+    if carry0 is None:
+        carry0 = (1.0, 0.0, 1e9)
+
+    def step(c, inp):
+        x, prev_on, ref, since = c
+        to, pv, hh, wind, on, tank, tgt = inp
+        restart = (on > 0.5) & (prev_on < 0.5)
+        ref = jnp.where(restart, house.floor_temperature(x), ref)
+        since = jnp.where(restart, 0.0, since)
+        tgt = jnp.where(since < window_h, jnp.minimum(tgt, ref + cap), tgt)
+        gate = on * (1 - tank)
+
+        def f(y):
+            q, _ = heat(u, to, house.floor_temperature(y), tgt, overshoot)
+            return house.derivative(p, y, to, gate * q, pv, hh, wind)
+
+        k1 = f(x)
+        k2 = f(x + 0.5 * STEP_H * k1)
+        k3 = f(x + 0.5 * STEP_H * k2)
+        k4 = f(x + STEP_H * k3)
+        fl = house.floor_temperature(x)
+        q, lw = heat(u, to, fl, tgt, overshoot)
+        q = gate * q
+        e = electricity(u, q, lw, to, gate, cycling(u, to, fl, tgt, overshoot))
+        x_new = x + STEP_H / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        return (x_new, on, ref, since + STEP_H), (x_new, q, e, lw)
+
+    c0 = (jnp.asarray(x0, dtype=float),) + tuple(jnp.asarray(v, dtype=float) for v in carry0)
+    carry, (xs, q, e, lw) = jax.lax.scan(step, c0, seq)
+    return xs, q, e, lw, carry
