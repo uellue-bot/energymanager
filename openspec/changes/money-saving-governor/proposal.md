@@ -14,7 +14,7 @@ Persona: P1, the pilot operator (`design/stakeholders.md`). The request (princip
 - The plan's search is narrowed to shifts the unit's entity takes (−10 to +10), so that every plan can be written as it is.
 - Selecting the money-saving governor no longer goes back to the unit; it starts it. **BREAKING** for the research governor's spec, which says it is refused.
 - A dry run of its own, on unless switched off, that records the writes it would make.
-- When the money-saving governor stops or goes silent, Home Assistant goes back to the unit's own control by itself (proposed; question 1 in design.md).
+- When the money-saving governor cannot control or goes silent, Home Assistant puts the unit into a safe state: shift 0, room heating on in the heating period and off outside it. The governor carries on by itself once it can; the selector stays the way to switch (principal, 2026-12-28, item 212).
 - Its days are marked as its own control on the efficiency view and the room heating plan's view (requirements S4b, principal 2026-12-20).
 
 ## Capabilities
@@ -25,7 +25,7 @@ None.
 
 ### Modified Capabilities
 
-- `heat-pump-governor`: the selector starts the money-saving governor; requirements for carrying out the plan, its limits at the write, its behaviour without a current plan, the fallback when it stops, and its record. The capability's spec is still in the change `research-governor`, which is to be archived first.
+- `heat-pump-governor`: the selector starts the money-saving governor; requirements for carrying out the plan, its limits at the write, its behaviour without a current plan, the fallback when it stops, and its record. The requirement on the selector is replaced by one without the scenario that refused the money-saving governor.
 
 ## Premises nobody has confirmed
 
@@ -43,7 +43,9 @@ With the money-saving governor selected, the heat pump's room heating follows th
 
 Carried over from the research governor, each with a scenario here: E33 (back to the unit), E34 (a failed write stops it), E36 (the 40-write limit), E37 (the selector).
 
-The new behaviour has no acceptance example in `design/examples.md` yet: carrying out the plan's hour, the limit at the write, no current plan, and the fallback when it stops. Their scenarios are marked "(assumed)" or cite the principal's item; examples are proposed with design question 4.
+New, each with a scenario here (all must; principal, 2026-12-28): E38 (the plan's hour is carried out), E39 (a shift lowered after a restart), E40 (no plan for 3 h), E41 (the service down during an off period), E42 (the dry run).
+
+No must-example without a scenario.
 
 ## Impact
 

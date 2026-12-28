@@ -1,8 +1,16 @@
 # Spec Delta
 
-## MODIFIED Requirements
+## REMOVED Requirements
 
 ### Requirement: What controls the heat pump
+
+**Reason**: Its scenario "The money-saving governor is selected before it exists" no longer holds; the requirement is replaced by "Selecting what controls the heat pump".
+
+**Migration**: None; the selector and its other behaviour stay.
+
+## ADDED Requirements
+
+### Requirement: Selecting what controls the heat pump
 
 A selector in Home Assistant SHALL choose what controls the heat pump's room heating: the unit's own control, the research governor or the money-saving governor. Only the selected one SHALL write; with the unit's own control selected, the project SHALL write nothing to the heat pump. The dashboard SHALL show what is selected, and the record SHALL keep every change of the selection with its time.
 
@@ -18,14 +26,12 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 - **WHEN** the principal changes the selection from the research governor to the money-saving governor during a test day
 - **THEN** the test is recorded as cut short by the principal, and the money-saving governor sets room heating and the shift to the plan's current hour
 
-## ADDED Requirements
-
 ### Requirement: Carrying out the plan
 
-While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the served room heating plan gives for the current hour, and nothing else. It SHALL take each hour from the newest plan, so that of every plan only the first hour is carried out. It SHALL not change the plan's values by a rule of its own; only the limits below may lower or refuse a write. It SHALL write only what differs from the unit's state, and set the shift again after the unit's own schedule has reset it.
+While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the newest served room heating plan gives for the current hour, and nothing else. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
 
-#### Scenario: An hour with heating on (principal, 2026-12-28, item 211)
-- **WHEN** the plan made at 11:20 gives room heating on and a shift of +2 for the hour from 11:00, and the unit is off with shift 0
+#### Scenario: An hour with heating on (E38)
+- **WHEN** the newest plan gives room heating on and a shift of +2 for the current hour, and the unit is off with shift 0
 - **THEN** the governor sets the shift to +2 and switches room heating on, and writes nothing more in that hour
 
 #### Scenario: An hour with heating off (assumed)
@@ -42,9 +48,17 @@ While the money-saving governor is selected, it SHALL set room heating on or off
 
 ### Requirement: Limits at the write
 
-Before each write the money-saving governor SHALL check, independently of the plan: the shift within the range the unit takes; the target it gives at the current outdoor temperature within 25–37 °C; and, for 2 h after room heating came back on, the target no more than 10 °C above the floor's temperature at the restart less the margin by which the water settles above a target (requirements S4b, items 204, 209). A shift that breaks a limit SHALL be lowered to the limit and recorded as limited. A restart from a floor so cool that the unit's lowest target breaks the limit SHALL go ahead and be recorded (item 208).
+Before each write the money-saving governor SHALL check, independently of the plan, that the shift is within the range the unit takes and that the target it gives at the current outdoor temperature is within 25–37 °C. A shift that breaks a limit SHALL be lowered to the limit and recorded as limited.
 
-#### Scenario: The plan's shift is too high after a restart (principal, 2026-12-28, item 204)
+#### Scenario: A shift beyond the unit's range (assumed)
+- **WHEN** a plan's step holds a shift of +12
+- **THEN** the governor writes +10 and the record says the write was limited
+
+### Requirement: The screed's limit at the write
+
+For 2 h after room heating came back on, the money-saving governor SHALL lower a shift so that the target is no more than 10 °C above the floor's temperature at the restart, less the margin by which the water settles above a target, and record the write as limited. A restart from a floor so cool that the unit's lowest target breaks this SHALL go ahead and be recorded.
+
+#### Scenario: The plan's shift is too high after a restart (E39)
 - **WHEN** room heating comes back on with the floor at 20 °C and the plan's shift for that hour would give a target of 31 °C
 - **THEN** the governor writes the shift that gives a target of about 27 °C, and the record says the write was limited and by what
 
@@ -54,43 +68,59 @@ Before each write the money-saving governor SHALL check, independently of the pl
 
 ### Requirement: Without a current plan
 
-When the newest plan is older than its second hour, the money-saving governor SHALL keep following the last plan's hours for up to 3 h after that plan was made. After that it SHALL stop as on a failure.
+When no new plan was made, the money-saving governor SHALL keep following the last plan's hours for up to 3 h after that plan was made. After that it SHALL stop writing until a plan is there again.
 
-#### Scenario: One hour without a plan (assumed)
-- **WHEN** the plan for the hour from 14:00 could not be made because the temperature forecast was too old, and the plan made at 13:20 gives room heating off from 14:00 to 15:00
+#### Scenario: One hour without a plan (principal, 2026-12-28, item 214)
+- **WHEN** the plan for the hour from 14:00 could not be made, and the plan made at 13:20 gives room heating off from 14:00 to 15:00
 - **THEN** the governor keeps room heating off in that hour, following the plan of 13:20
 
-#### Scenario: No plan for 3 h (assumed)
+#### Scenario: No plan for 3 h (E40)
 - **WHEN** no plan has been made since 13:20 and it is 16:20
-- **THEN** the governor stops and notifies, and room heating goes back to the unit's own control
+- **THEN** the governor stops writing, the principal is notified, and the unit is put into its safe state
 
-### Requirement: The money-saving governor stops safely
+### Requirement: Safe state when the money-saving governor cannot control
 
-When the money-saving governor stops for a failure (a write that fails or cannot be confirmed, the write budget, no plan for 3 h), or has shown no sign of life for 30 minutes while it is selected, Home Assistant SHALL switch room heating on, set the shift to 0, select the unit's own control and notify the principal with the reason. The governor itself SHALL not retry or repair. The write budget (20 writes planned, never a 41st in a local day) SHALL be the research governor's.
+When the money-saving governor is selected and cannot control (a write failed or could not be confirmed, the write budget is used up, no plan for 3 h, or no sign of life from it for 30 minutes), Home Assistant SHALL set the shift to 0 and room heating on during the heating period, off outside it, and notify the principal with the reason. The selection SHALL stay, and the principal SHALL be able to change it at any time. The write budget (20 writes planned, never a 41st in a local day) SHALL be the research governor's, counted for both together.
+
+#### Scenario: The service is down during an off period in winter (E41)
+- **WHEN** the governor's service has been down for 30 minutes in January while the money-saving governor is selected and room heating is off
+- **THEN** Home Assistant switches room heating on, sets the shift to 0 and notifies the principal
+
+#### Scenario: The same in summer (principal, 2026-12-28, item 212)
+- **WHEN** the governor's service has been down for 30 minutes in July while the money-saving governor is selected
+- **THEN** Home Assistant sets the shift to 0, leaves or switches room heating off and notifies the principal
 
 #### Scenario: A write fails (E34)
 - **WHEN** a write fails because Onecta refuses further calls today
-- **THEN** the governor writes nothing more, the record says why, Home Assistant tries to go back to the unit's own control, and the principal gets a notification that says whether that worked
+- **THEN** the governor writes nothing more for now, the record says why, Home Assistant tries to put the unit into the safe state, and the notification says whether that worked
 
 #### Scenario: The 41st write (E36)
 - **WHEN** the governor has written 40 times today and the plan's hour needs another write
-- **THEN** it does not write, stops, and the principal is notified
-
-#### Scenario: The governor's service is down during an off period (principal, 2026-12-28, proposed; design question 1)
-- **WHEN** the governor's service has been down for 30 minutes while the money-saving governor is selected and room heating is off
-- **THEN** Home Assistant switches room heating on, sets the shift to 0, selects the unit's own control and notifies the principal
+- **THEN** it does not write, and the principal is notified
 
 #### Scenario: The house feels too cool (E33)
 - **WHEN** the principal taps "back to the unit" while the money-saving governor is selected
-- **THEN** room heating is on and the shift is 0 within a minute, and the governor writes nothing more until it is selected again
+- **THEN** room heating is on and the shift is 0 within a minute, the unit's own control is selected, and the governor writes nothing more until it is selected again
+
+### Requirement: The money-saving governor carries on by itself
+
+After it could not control, the money-saving governor SHALL carry on with the plan's current hour by itself once the cause is gone, without a new selection: when its service runs again, when a plan is there again, at the next full hour after a failed write, and on the next local day after the write budget was used up. Each time it SHALL record that it carried on.
+
+#### Scenario: The service comes back (E41)
+- **WHEN** the governor's service starts again after an hour down, with the money-saving governor still selected and a current plan
+- **THEN** it sets room heating and the shift to the plan's current hour, and the record says it carried on
+
+#### Scenario: Writes keep failing (assumed)
+- **WHEN** the write at the next full hour fails again
+- **THEN** the unit stays in the safe state, the governor tries again an hour later, and the principal is notified once, not every hour
 
 ### Requirement: Dry run of the money-saving governor
 
-The money-saving governor SHALL make no write unless its own dry-run switch is set to off; in a dry run it SHALL record every write it would make. The research governor's dry-run switch SHALL not affect it, nor the reverse.
+The money-saving governor SHALL make no write unless its own dry-run switch is set to off; in a dry run it SHALL record every write it would make, and the safe state SHALL not be applied. The research governor's dry-run switch SHALL not affect it, nor the reverse.
 
-#### Scenario: Selected in a dry run (principal, 2026-12-28, item 211)
+#### Scenario: Selected in a dry run (E42)
 - **WHEN** the principal selects the money-saving governor while its dry run is on
-- **THEN** the record lists each hour's writes as not made, the unit's state is not changed by the governor, and the fallback does not switch anything
+- **THEN** the record lists each hour's writes as not made, and nothing at the unit changes
 
 ### Requirement: The money-saving governor's record
 
