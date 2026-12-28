@@ -208,6 +208,15 @@ class TestGovernor(unittest.TestCase):
         self.assertEqual(self.ha.notes, [])
         self.assertEqual(self.record.last_selection(), g.SAVING)
 
+    def test_tomorrows_test_is_dropped_when_the_selection_leaves_the_research_governor(self):  # review, 2026-12-28
+        tomorrow = DAY + dt.timedelta(days=1)
+        test = dict(a_test(30.0), day=tomorrow)
+        self.record.add_test(tomorrow, at(8, 0), test, False)
+        self.run_minutes(at(9, 0), 2, choose=lambda now, days: (test, None))
+        self.ha.select(g.SAVING, at(9, 2))
+        self.run_minutes(at(9, 2), 2)
+        self.assertIsNone(self.record.test(tomorrow))
+
     def test_choice_recorded_and_announced(self):
         chosen = a_test(28.0, off_h=5)
         self.run_minutes(at(18, 29, DAY - dt.timedelta(days=1)), 3, choose=lambda now, days: (chosen, None))

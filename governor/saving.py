@@ -145,8 +145,10 @@ class Saver:
         self.paused_until = None    # after a failed write or a used-up budget: no pass before this
         self.cause = None           # why it cannot control, as last recorded: its kind
         self.last = {}              # entity -> (value, time) of the last write tried
-        self.on_since = None        # when this governor switched room heating on
-        self.cap = None             # (restart time, the cap) while the screed's limit holds
+        self.was_on = None          # room heating as seen at the last pass that read it
+        self.on_since = None        # when room heating came on, as far as known (restart_time)
+        self.cap = None             # (restart time, the cap, the floor then) while the screed's limit holds
+        self.alive_failed = False
         self.virtual = {}           # in a dry run: the state as if its writes had been made
         self.logged = None          # (step, plan made at, shift) last put into the table hour
 
@@ -193,10 +195,10 @@ class Saver:
         if not selected:
             self.reset()
             return
-        if self.dry_run:
+        if self.dry_run and not self.left_off():
             # A dry run changes nothing at the unit: Home Assistant must not apply the safe
             # state while the service runs, whatever the dry run finds.
-            self.alive(now)
+            self.alive()
         if self.paused_until is not None and now < self.paused_until:
             return
         local = now.astimezone(self.tz)
@@ -221,13 +223,34 @@ class Saver:
             self.cause = None
         self.paused_until = None
         if not self.dry_run:
-            self.alive(now)
+            self.alive()
 
-    def alive(self, now):
+    def alive(self):
+        """The sign of life for Home Assistant. Without it Home Assistant applies the safe
+        state after 30 minutes; a stamp that fails is recorded and notified once."""
         try:
-            self.ha.call("input_datetime", "set_datetime", {"entity_id": ALIVE, "timestamp": now.timestamp()})
+            self.ha.call("input_datetime", "set_datetime", {"entity_id": ALIVE, "timestamp": self.wall().timestamp()})
+            self.alive_failed = False
+        except Exception as e:
+            if not self.alive_failed:
+                self.alive_failed = True
+                self.record.event(self.wall(), "saving sign of life failed", {"error": f"{type(e).__name__}: {e}"})
+                self.notify(f"Its sign of life could not be written to Home Assistant ({type(e).__name__}); Home"
+                            " Assistant will apply the safe state after 30 minutes. After a deploy, Home Assistant"
+                            " may need a restart to load the helper.")
+
+    def left_off(self):
+        """In a dry run: room heating is really off and the last write made to it was this
+        service's "off" (a live governor left it so before the dry run began). Then no sign of
+        life is given, so that Home Assistant's safe state switches it on."""
+        try:
+            if self.ha.state(writer.HEATING)["state"] != "off":
+                return False
         except Exception:
-            pass  # without the stamp Home Assistant applies the safe state, which is right
+            return False
+        row = self.record.conn.execute("SELECT value FROM write WHERE entity = ? AND result = 'done'"
+                                       " ORDER BY rowid DESC LIMIT 1", (writer.HEATING,)).fetchone()
+        return row == ("off",)
 
     def control(self, now):
         try:
@@ -242,8 +265,21 @@ class Saver:
         if self.dry_run:
             is_on = self.virtual.get("on", is_on)
             current = self.virtual.get("shift", current)
+        # When room heating came on: seen off at the pass before, so now; or, at the first pass
+        # with it on, the entity's last change (a later restart of Home Assistant or a spell of
+        # "unavailable" then changes nothing).
+        if not is_on:
+            self.on_since = None
+        elif self.was_on is False:
+            self.on_since = now
+        elif self.on_since is None:
+            self.on_since = self.entity_since(heating, now)
+        self.was_on = is_on
         curve_c = float(self.curve(outdoor_c))
-        conn = self.plans()
+        try:
+            conn = self.plans()
+        except Exception as e:
+            raise CannotControl("plan", f"the plans cannot be read ({type(e).__name__}: {e})") from e
         try:
             plan = newest_plan(conn)
             if plan is None or now - plan["made_at"] > PLAN_MAX_AGE:
@@ -255,17 +291,24 @@ class Saver:
             want_on = bool(step["on"])
             base = shift = note = floor_c = None
             if want_on:
-                restart = now if not is_on else self.restart_time(heating, now)
+                restart = now if not is_on else self.on_since
                 cap = None
                 if now - restart < RESTART_WINDOW:
-                    # the cap is set once per restart, at the outdoor temperature then
                     if self.cap is None or self.cap[0] != restart:
                         floor_c = floor_before(conn, restart)
                         if floor_c is None:
                             raise CannotControl("plan", "no floor estimate in the plan for the screed's limit")
                         self.cap = (restart, restart_cap(float(floor_c), curve_c, self.margin_k), float(floor_c))
+                    # The limit is on the target: when it gets colder within the window the
+                    # curve rises and the cap falls with it; it does not rise again, so the
+                    # shift does not follow the sensor's noise.
+                    self.cap = (restart, min(self.cap[1], restart_cap(self.cap[2], curve_c, self.margin_k)), self.cap[2])
                     cap, floor_c = self.cap[1], self.cap[2]
                 base, shift, note = limit_shift(float(step["shift_k"]), curve_c, cap)
+        except CannotControl:
+            raise
+        except Exception as e:  # an unreadable record, a plan without the fields
+            raise CannotControl("plan", f"the plans cannot be read ({type(e).__name__}: {e})") from e
         finally:
             conn.close()
         key = (step["start"], iso(plan["made_at"]), shift)
@@ -277,27 +320,31 @@ class Saver:
             if is_on and self.may(writer.HEATING, "off"):
                 self.writer.set_heating(False)
                 self.virtual["on"] = False
-                self.on_since = None
+                self.on_since, self.was_on = None, False
             return
         # A shift written earlier under a slightly different outdoor temperature stays if it
-        # lies between the plan's shift under the cap and the one to write now: the unit
-        # holds its own limits, and the shift does not follow the sensor's noise.
-        keep = current is not None and min(base, shift) <= current <= max(base, shift)
-        if current != shift and not keep and self.may(writer.SHIFT, shift):
+        # lies between the plan's shift under the cap and the one to write now, and not above
+        # the unit's highest: the shift does not follow the sensor's noise. It is never above
+        # the cap or the plan's shift.
+        keep = min(base, shift) <= current <= max(base, shift) and current <= shift_bounds(curve_c)[1]
+        if current != shift and not keep:
+            # a shift above the screed's limit is lowered at once; any other write of the same
+            # value waits for REPEAT_AFTER
+            if not (cap is not None and current > shift) and not self.may(writer.SHIFT, shift):
+                return  # room heating is not switched on at another shift than this pass's
+            self.last[writer.SHIFT] = (shift, now)
             self.writer.set_shift(shift, curve_c + shift)
             self.virtual["shift"] = float(shift)
         if not is_on and self.may(writer.HEATING, "heat"):
             self.writer.set_heating(True)
             self.virtual["on"] = True
-            self.on_since = self.wall()
+            self.on_since, self.was_on = self.wall(), True
             if self.cap is not None and self.cap[0] == now:
                 self.cap = (self.on_since,) + self.cap[1:]
 
-    def restart_time(self, heating, now):
-        """When room heating came on: this governor's own switch, else the entity's last change
-        (after a restart of Home Assistant that is its start, so the limit then holds anew)."""
-        if self.on_since is not None:
-            return self.on_since
+    @staticmethod
+    def entity_since(heating, now):
+        """The entity's last change, or now if it cannot be read (the limit then holds anew)."""
         try:
             return utc(heating["last_changed"])
         except Exception:

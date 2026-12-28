@@ -215,10 +215,11 @@ class Figures(unittest.TestCase):
         regular = np.zeros(plan.HOURS)
         pl = s.planner.make(fc, state, regular)
         _, (reg,) = s.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular[None])
-        out = shadow.payload(start, start, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {},
+        out = shadow.payload(start, start, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {"floor_c": 19.94},
                              on_before=0.0,
                              regular_lw=s.target_hourly(fc, state, {"on": np.ones(plan.HOURS), "shift": regular}))
         steps = out["steps"]
+        self.assertEqual(out["estimate"]["floor_c"], 19.94)  # where the governor reads it (saving.floor_before)
         self.assertEqual(len(steps), plan.HOURS)
         self.assertGreater(sum(st["on"] for st in steps), 0)
         for st in steps:

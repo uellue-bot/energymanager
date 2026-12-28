@@ -154,8 +154,8 @@ automation:
           {% set selected = as_timestamp(states.input_select.heat_pump_control.last_changed, 0) %}
           {{ as_timestamp(now()) - [alive, selected] | max > 30 * 60 }}
     actions:
-      - action: input_boolean.turn_on
-        target: {entity_id: input_boolean.heat_pump_saving_safe_state}
+      - variables:
+          mode: "{{ 'heat' if now().month >= 10 or now().month <= 4 else 'off' }}"
       - action: number.set_value
         target: {entity_id: number.altherma_austrittswasser_offset}
         data: {value: 0}
@@ -163,19 +163,59 @@ automation:
       - action: climate.set_hvac_mode
         target: {entity_id: climate.altherma_leaving_water_temperature}
         data:
-          hvac_mode: "{{ 'heat' if now().month >= 10 or now().month <= 4 else 'off' }}"
+          hvac_mode: "{{ mode }}"
         continue_on_error: true
+      # The safe state counts as applied only once the unit shows it. If it does not within
+      # 15 minutes (Onecta unreachable), the notification says so and the next pass tries
+      # again: one attempt in about 20 minutes, two calls each.
+      - wait_template: >-
+          {{ states('number.altherma_austrittswasser_offset') | float(99) == 0
+             and is_state('climate.altherma_leaving_water_temperature', mode) }}
+        timeout: "00:15:00"
+        continue_on_timeout: true
+      - if:
+          - condition: template
+            value_template: "{{ wait.completed }}"
+        then:
+          - action: input_boolean.turn_on
+            target: {entity_id: input_boolean.heat_pump_saving_safe_state}
       - action: notify.energymanager
         data:
           title: Money-saving governor
           message: >-
-            No sign of life from the money-saving governor for 30 minutes. Safe state: shift 0,
-            room heating {{ 'on' if now().month >= 10 or now().month <= 4 else 'off' }}.
-            It carries on by itself when it can; check the unit in the Onecta app.
+            No sign of life from the money-saving governor for 30 minutes.
+            {% if wait.completed %}Safe state applied: shift 0, room heating {{ mode }}.
+            {% else %}The safe state (shift 0, room heating {{ mode }}) could NOT be set: the unit shows shift
+            {{ states('number.altherma_austrittswasser_offset') }}, room heating
+            {{ states('climate.altherma_leaving_water_temperature') }}. Trying again; check the Onecta app.
+            {% endif %}
+            The governor carries on by itself when it can.
           data:
             actions:
               - action: EM_BACK_TO_UNIT
                 title: Back to the unit
+
+  # From the money-saving governor to the research governor: the plan may have room heating
+  # off, and the research governor writes nothing outside a test. Room heating goes on in
+  # the heating period and the shift to 0, as when going back to the unit.
+  - id: energymanager_saving_to_research
+    alias: Heat pump from the money-saving governor to the research governor
+    triggers:
+      - trigger: state
+        entity_id: input_select.heat_pump_control
+        from: "Money-saving governor"
+        to: "Research governor"
+    actions:
+      - action: number.set_value
+        target: {entity_id: number.altherma_austrittswasser_offset}
+        data: {value: 0}
+        continue_on_error: true
+      - condition: template
+        value_template: "{{ now().month >= 10 or now().month <= 4 }}"
+      - action: climate.set_hvac_mode
+        target: {entity_id: climate.altherma_leaving_water_temperature}
+        data: {hvac_mode: heat}
+        continue_on_error: true
 
   # The governor gives a sign of life again: the safe state is over.
   - id: energymanager_saving_carries_on

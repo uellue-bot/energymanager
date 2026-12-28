@@ -193,6 +193,91 @@ class TestSaving(unittest.TestCase):
         self.run_minutes(T0, 5)
         self.assertEqual(self.ha.calls, [("set_value", -2)])  # 19 + 10 - 2.9 - 28 = -1.9
 
+    # found by the review of 2026-12-28
+
+    def test_heating_is_not_switched_on_while_the_shift_could_not_be_written(self):
+        self.make(shift="5.0")  # off, with a shift far above the screed's limit
+        self.put(*a_plan(T0 - dt.timedelta(minutes=90), [(0, 0.0), (1, 3.0), (1, 3.0), (1, 3.0)]))
+        self.ha.fail = True
+        self.run_minutes(T0 + dt.timedelta(minutes=50), 10)   # the shift's write fails at 11:50
+        self.ha.fail = False
+        self.run_minutes(T0 + dt.timedelta(minutes=60), 3)    # tried again at 12:00
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat")])
+
+    def test_a_shift_above_the_screeds_limit_is_lowered_at_once(self):
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)]))
+        self.run_minutes(T0, 3)
+        self.ha.states[writer.SHIFT] = {"state": "0.0"}  # the unit's schedule, or a person, right after
+        self.run_minutes(T0 + dt.timedelta(minutes=3), 2)
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat"), ("set_value", -1)])
+
+    def test_the_limit_follows_a_colder_hour_but_not_back(self):
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0), (1, 3.0)]))
+        self.run_minutes(T0, 3)                               # 6 °C: the curve is 28, the cap -1
+        self.ha.states[saving.OUTDOOR] = {"state": "2.0"}     # the curve is 31: 27.1 needs -4
+        self.run_minutes(T0 + dt.timedelta(minutes=3), 3)
+        self.ha.states[saving.OUTDOOR] = {"state": "6.0"}
+        self.run_minutes(T0 + dt.timedelta(minutes=6), 20)
+        self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat"), ("set_value", -4)])
+
+    def test_heating_toggled_by_someone_is_a_restart(self):
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 5.0), (1, 5.0)]))
+        self.run_minutes(T0, 2)
+        self.assertEqual(self.ha.calls, [("set_value", 5)])
+        self.ha.states[writer.HEATING] = {"state": "off"}
+        self.put(*a_plan(T0 + dt.timedelta(minutes=1), [(0, 0.0), (0, 0.0)]))  # the plan agrees for now
+        self.run_minutes(T0 + dt.timedelta(minutes=2), 2)
+        self.ha.states[writer.HEATING] = {"state": "heat"}   # someone switches it on again
+        self.put(*a_plan(T0 + dt.timedelta(minutes=3), [(1, 5.0), (1, 5.0)], floor_c=20.0))
+        self.run_minutes(T0 + dt.timedelta(minutes=4), 2)
+        self.assertEqual(self.ha.calls[-1], ("set_value", -1))
+
+    def test_a_spell_of_unavailable_is_no_restart(self):
+        self.make(heating="heat", shift="5.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 5.0), (1, 5.0)]))
+        self.run_minutes(T0, 2)
+        self.ha.states[writer.HEATING] = {"state": "unavailable"}
+        self.run_minutes(T0 + dt.timedelta(minutes=2), 3)
+        self.ha.states[writer.HEATING] = {"state": "heat", "last_changed": self.now.isoformat()}
+        self.run_minutes(T0 + dt.timedelta(minutes=5), 3)
+        self.assertEqual(self.ha.calls, [])
+
+    def test_a_dry_run_gives_no_sign_of_life_when_a_live_governor_left_heating_off(self):
+        self.record.write(T0 - dt.timedelta(hours=1), writer.HEATING, "off", "done")
+        self.make(dry_run=True)
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 0.0)]))
+        self.run_minutes(T0, 10)
+        self.assertEqual((self.ha.calls, self.ha.alive), ([], []))  # Home Assistant's safe state switches it on
+        self.ha.states[writer.HEATING] = {"state": "heat"}
+        self.run_minutes(T0 + dt.timedelta(minutes=10), 3)
+        self.assertEqual(len(self.ha.alive), 3)
+
+    def test_an_unreadable_plan_record_is_recorded_not_raised(self):
+        self.make(heating="heat")
+        self.saver.plans = lambda: sqlite3.connect(str(Path(self.dir.name) / "none" / "x.sqlite"))
+        self.run_minutes(T0, 3)
+        self.assertEqual([e["kind"] for e in self.events("saving cannot control")], ["plan"])
+        conn = sqlite3.connect(self.plans)
+        conn.execute("INSERT INTO plan VALUES ('2026-12-29T10:00:00Z', '2026-12-29T09:20:00Z', NULL, '{\"steps\": 5}')")
+        conn.commit()
+        conn.close()
+        self.saver.plans = lambda: sqlite3.connect(self.plans)
+        self.saver.cause = None
+        self.run_minutes(T0 + dt.timedelta(minutes=3), 2)
+        self.assertEqual([e["kind"] for e in self.events("saving cannot control")], ["plan", "plan"])
+        self.assertEqual(self.ha.calls, [])
+
+    def test_a_failed_sign_of_life_is_recorded_and_notified_once(self):
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 0.0)]))
+        real = self.ha.call
+        self.ha.call = lambda d, s, data: (_ for _ in ()).throw(OSError("no helper")) if d == "input_datetime" \
+            else real(d, s, data)
+        self.run_minutes(T0, 5)
+        self.assertEqual(len(self.events("saving sign of life failed")), 1)
+        self.assertEqual(len(self.ha.notes), 1)
+
     def test_no_floor_estimate_means_no_write(self):
         self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)], floor_c=None))
         self.run_minutes(T0, 5)
@@ -275,7 +360,15 @@ class TestSaving(unittest.TestCase):
         self.assertEqual(self.ha.calls, [("set_value", 2)])
 
     def test_the_budget_counts_the_research_governors_writes_too(self):
-        self.assertIs(self.saver.record, self.record)  # one table of writes for both
+        self.make(heating="heat", shift="0.0")
+        gov = g.Governor(self.ha, self.record, TZ, curve, sleep=lambda s: None, clock=lambda: 0.0)
+        gov.now = T0
+        for _ in range(writer.MAX_WRITES):
+            gov.writer.record(writer.SHIFT, 1.0, "done")   # the research governor's writes of today
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 3)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(self.events("saving cannot control")[0]["kind"], "budget")
 
     def test_unreadable_inputs_give_no_sign_of_life_and_resume(self):  # E41, seen from the governor
         self.make(heating="heat", shift="0.0")

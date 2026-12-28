@@ -427,6 +427,11 @@ class Governor:
             self.record.add("selection", iso(now), value)
             if self.selection == RESEARCH and test and not self.stopped_at:
                 self.record.event(now, "cut short", {"by": f"selection: {value}"}, today.isoformat())
+            tomorrow = today + dt.timedelta(days=1)
+            if self.selection == RESEARCH and self.record.test(tomorrow):
+                # Tomorrow's test is dropped with the selection: otherwise another governor's
+                # writes on that day would make it count as held. A new selection chooses anew.
+                self.record.event(now, "no test", {"reason": f"selection: {value}"}, tomorrow.isoformat())
             self.selection = value  # the money-saving governor has its own pass (saving.py)
         if value != RESEARCH:
             return

@@ -436,11 +436,11 @@ Setup: `mkdir -p "<EM_DATA_DIR>/governor"`, owned by uid 1000 as for the shadow 
 
 ### Money-saving governor
 
-While it is selected, the governor sets room heating on or off and the leaving-water shift to what the newest room heating plan gives for the current hour. The plan is the one on the view "Room heating plan"; a new one is made at 20 past each hour, and only its first hour is carried out. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
+While it is selected, the governor sets room heating on or off and the leaving-water shift to what the newest room heating plan gives for the current hour. The plan is the one on the view "Room heating plan"; a new one is made at 20 past each hour and counts from the minute it is stored, so each hour starts on the previous plan's second hour. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
 
 Before a write it only lowers a shift to a limit, and records that:
 - the shift within −10 to +10 and the target within 25–37 °C;
-- for 2 hours after room heating came back on, the target at most 10 °C above the floor's estimated temperature less 2.9 °C, since the water settles that far above a target. If even the unit's lowest target, 25 °C, is above that, the restart goes ahead and the record says so.
+- for 2 hours after room heating came back on, the target at most 10 °C above the floor's estimated temperature less 2.9 °C, since the water settles that far above a target. If even the unit's lowest target, 25 °C, is above that, the restart goes ahead and the record says so. The limit also holds when someone else switched room heating on. The safe state and "Back to the unit" set shift 0 without this limit.
 
 It writes nothing, and Home Assistant gets no sign of life from it, when:
 - Home Assistant or one of the unit's values cannot be read;
@@ -448,9 +448,9 @@ It writes nothing, and Home Assistant gets no sign of life from it, when:
 - a write failed or was not confirmed within 15 minutes (it notifies you and tries again at the next full hour);
 - 40 writes were made that day, the research governor's included (it notifies you and carries on the next day).
 
-After 30 minutes without a sign of life, Home Assistant puts the unit into its safe state and notifies you: shift 0, room heating on from 1 October to 30 April and off otherwise. The selection stays. The governor carries on by itself as soon as it can, and Home Assistant tells you. To take over yourself, use "Back to the unit" or select another control; if the host itself is down, switch room heating in the Onecta app.
+After 30 minutes without a sign of life, Home Assistant puts the unit into its safe state and notifies you: shift 0, room heating on from 1 October to 30 April and off otherwise. If the unit does not show that within 15 minutes, the notification says so and Home Assistant tries again. The selection stays. The governor carries on by itself as soon as it can, and Home Assistant tells you. To take over yourself, use "Back to the unit" or select another control (selecting the research governor sets shift 0 and, in the heating period, room heating on; a test the research governor had chosen for the next day is dropped when you select something else); if the host itself is down, switch room heating in the Onecta app.
 
-`EM_MONEY_SAVING_DRY_RUN` in `.env` is `1` unless set otherwise, apart from `EM_GOVERNOR_DRY_RUN`: the governor then records what it would write and writes nothing, and the safe state is not applied while the service runs. Only exactly `0` makes it write. What it did or would have done, hour by hour:
+`EM_MONEY_SAVING_DRY_RUN` in `.env` is `1` unless set otherwise, apart from `EM_GOVERNOR_DRY_RUN`: the governor then records what it would write and writes nothing, and the safe state is not applied while the service runs and can reach Home Assistant. One exception: if room heating is off because the governor switched it off before the dry run began, the safe state switches it on. A dry run's recorded writes count in the day's 40. Only exactly `0` makes it write. What it did or would have done, hour by hour:
 
 ```sh
 sqlite3 <EM_DATA_DIR>/governor/governor.sqlite \

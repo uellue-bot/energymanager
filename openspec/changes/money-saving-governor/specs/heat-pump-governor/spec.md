@@ -31,8 +31,8 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the newest served room heating plan gives for the current hour, and nothing else. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
 
 #### Scenario: An hour with heating on (E38)
-- **WHEN** the newest plan gives room heating on and a shift of +2 for the current hour, and the unit is off with shift 0
-- **THEN** the governor sets the shift to +2 and switches room heating on, and writes nothing more in that hour
+- **WHEN** the newest plan gives room heating on and a shift of +2 for the current hour, and room heating has been on for hours with shift 0
+- **THEN** the governor sets the shift to +2 and writes nothing more in that hour
 
 #### Scenario: An hour with heating off (assumed)
 - **WHEN** the newest plan gives room heating off for the current hour and the unit is on
