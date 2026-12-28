@@ -30,6 +30,8 @@ PLAN_MAX_AGE = dt.timedelta(hours=3)        # a plan is followed this long after
 RESTART_WINDOW = dt.timedelta(hours=2)      # the screed's limit holds this long after a restart
 RESTART_RISE_K = 10.0                       # the water at most this far above the floor at the restart
 REPEAT_AFTER = dt.timedelta(minutes=15)     # the same value is written again to an entity only after this
+LOWER_AT_ONCE = 3                           # per restart: writes that lower a shift above the screed's limit without that wait
+LEFT_OFF_MAX_AGE = dt.timedelta(hours=48)   # a dry run: how long a live "off" counts as left by the governor
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hour (
@@ -149,6 +151,7 @@ class Saver:
         self.on_since = None        # when room heating came on, as far as known (restart_time)
         self.cap = None             # (restart time, the cap, the floor then) while the screed's limit holds
         self.alive_failed = False
+        self.lowered = (None, 0)    # (restart time, shifts lowered at once since it)
         self.virtual = {}           # in a dry run: the state as if its writes had been made
         self.logged = None          # (step, plan made at, shift) last put into the table hour
 
@@ -202,6 +205,12 @@ class Saver:
         if self.paused_until is not None and now < self.paused_until:
             return
         local = now.astimezone(self.tz)
+        if not self.dry_run and self.alive_failed:
+            # Without the sign of life Home Assistant's safe state and this governor would
+            # write over each other: nothing is written until the stamp works again.
+            self.alive()
+            if self.alive_failed:
+                return
         if self.record.writes_on(local.date()) >= writer.MAX_WRITES:
             tomorrow = dt.datetime.combine(local.date() + dt.timedelta(days=1), dt.time(), self.tz)
             self.cannot("budget", f"{writer.MAX_WRITES} writes made today, the most allowed", tomorrow, tell=True)
@@ -248,15 +257,19 @@ class Saver:
                 return False
         except Exception:
             return False
-        row = self.record.conn.execute("SELECT value FROM write WHERE entity = ? AND result = 'done'"
+        row = self.record.conn.execute("SELECT value, time FROM write WHERE entity = ? AND result = 'done'"
                                        " ORDER BY rowid DESC LIMIT 1", (writer.HEATING,)).fetchone()
-        return row == ("off",)
+        # an older "off" is not the governor's any more: the safe state has long acted on it
+        return row is not None and row[0] == "off" and self.now - utc(row[1]) < LEFT_OFF_MAX_AGE
 
     def control(self, now):
         try:
             current = writer._number(self.ha.state(writer.SHIFT)["state"])
             heating = self.ha.state(writer.HEATING)
             outdoor_c = float(self.ha.state(OUTDOOR)["state"])
+            self.ha.state(ALIVE)  # the helper of the sign of life exists: Home Assistant can apply the safe state
+            if not math.isfinite(outdoor_c):
+                raise ValueError(f"outdoor temperature {outdoor_c}")
             if current is None or heating["state"] not in ("off", "heat", "cool", "heat_cool"):
                 raise ValueError(f"shift {current}, room heating {heating['state']}")
         except Exception as e:
@@ -328,9 +341,15 @@ class Saver:
         # the cap or the plan's shift.
         keep = min(base, shift) <= current <= max(base, shift) and current <= shift_bounds(curve_c)[1]
         if current != shift and not keep:
-            # a shift above the screed's limit is lowered at once; any other write of the same
-            # value waits for REPEAT_AFTER
-            if not (cap is not None and current > shift) and not self.may(writer.SHIFT, shift):
+            # A shift above the screed's limit is lowered at once, up to LOWER_AT_ONCE times per
+            # restart (the unit's schedule or a person set it right after this governor's
+            # write); any other write of the same value waits for REPEAT_AFTER.
+            restart = None if self.cap is None else self.cap[0]
+            if self.lowered[0] != restart:
+                self.lowered = (restart, 0)
+            if cap is not None and current > cap and self.lowered[1] < LOWER_AT_ONCE:
+                self.lowered = (restart, self.lowered[1] + 1)
+            elif not self.may(writer.SHIFT, shift):
                 return  # room heating is not switched on at another shift than this pass's
             self.last[writer.SHIFT] = (shift, now)
             self.writer.set_shift(shift, curve_c + shift)
@@ -341,6 +360,7 @@ class Saver:
             self.on_since, self.was_on = self.wall(), True
             if self.cap is not None and self.cap[0] == now:
                 self.cap = (self.on_since,) + self.cap[1:]
+                self.lowered = (self.on_since, self.lowered[1])
 
     @staticmethod
     def entity_since(heating, now):

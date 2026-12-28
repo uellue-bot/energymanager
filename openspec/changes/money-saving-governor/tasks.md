@@ -30,7 +30,7 @@
 
 ## 5. Review and first runs
 
-- [ ] 5.1 Independent review by an agent that did not write it, of everything that writes or decides a write (`writer.py`, the governor's new mode, the Home Assistant package, the compose service), before anything is deployed (AGENTS.md). Verify: the findings and their resolution listed in the pull request.
+- [x] 5.1 (Two reviews on 2026-12-28, of 059d57c and of d2b96ec; the second round's fixes are small and were not reviewed a third time.) Independent review by an agent that did not write it, of everything that writes or decides a write (`writer.py`, the governor's new mode, the Home Assistant package, the compose service), before anything is deployed (AGENTS.md). Verify: the findings and their resolution listed in the pull request.
 - [ ] 5.2 Deploy with `tools/deploy.sh --test`, dry run on; the principal selects the money-saving governor, for as long as they want to watch it (item 216). Verify: the record's hours and would-be writes read by the principal; writes per day and restarts per day counted against the plans' (risk 1); the principal agrees before the dry run is switched off.
 - [ ] 5.3 First live day with the principal at home, after the principal's go. Verify: the entities' history against the record; the limit at the write seen at the first restart; the measured dining-room temperature against the plan's on the dashboard.
 

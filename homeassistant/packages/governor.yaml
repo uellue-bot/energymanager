@@ -153,6 +153,12 @@ automation:
           {% set alive = as_timestamp(states('input_datetime.heat_pump_saving_alive'), 0) %}
           {% set selected = as_timestamp(states.input_select.heat_pump_control.last_changed, 0) %}
           {{ as_timestamp(now()) - [alive, selected] | max > 30 * 60 }}
+      # one attempt an hour while the unit does not take the safe state (an Onecta outage):
+      # two calls and one notification each
+      - condition: template
+        value_template: >-
+          {{ this.attributes.last_triggered is none
+             or as_timestamp(now()) - as_timestamp(this.attributes.last_triggered) > 55 * 60 }}
     actions:
       - variables:
           mode: "{{ 'heat' if now().month >= 10 or now().month <= 4 else 'off' }}"
@@ -179,6 +185,11 @@ automation:
         then:
           - action: input_boolean.turn_on
             target: {entity_id: input_boolean.heat_pump_saving_safe_state}
+      # the governor came back during the wait and wrote its plan: nothing to report
+      - condition: template
+        value_template: >-
+          {{ wait.completed or as_timestamp(now())
+             - as_timestamp(states('input_datetime.heat_pump_saving_alive'), 0) > 30 * 60 }}
       - action: notify.energymanager
         data:
           title: Money-saving governor
@@ -187,7 +198,7 @@ automation:
             {% if wait.completed %}Safe state applied: shift 0, room heating {{ mode }}.
             {% else %}The safe state (shift 0, room heating {{ mode }}) could NOT be set: the unit shows shift
             {{ states('number.altherma_austrittswasser_offset') }}, room heating
-            {{ states('climate.altherma_leaving_water_temperature') }}. Trying again; check the Onecta app.
+            {{ states('climate.altherma_leaving_water_temperature') }}. Trying again in an hour; check the Onecta app.
             {% endif %}
             The governor carries on by itself when it can.
           data:
@@ -216,6 +227,16 @@ automation:
         target: {entity_id: climate.altherma_leaving_water_temperature}
         data: {hvac_mode: heat}
         continue_on_error: true
+
+  # A new selection starts without a safe state applied, whatever was left from before.
+  - id: energymanager_saving_safe_state_reset
+    alias: Heat pump safe state mark reset on a new selection
+    triggers:
+      - trigger: state
+        entity_id: input_select.heat_pump_control
+    actions:
+      - action: input_boolean.turn_off
+        target: {entity_id: input_boolean.heat_pump_saving_safe_state}
 
   # The governor gives a sign of life again: the safe state is over.
   - id: energymanager_saving_carries_on

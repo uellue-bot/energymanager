@@ -36,7 +36,7 @@ class StubHA:
     def __init__(self, selection="Money-saving governor", heating="off", shift="0.0", outdoor="6.0",
                  changed=T0 - dt.timedelta(days=1)):
         self.states = {saving.SELECTOR: {"state": selection}, saving.OUTDOOR: {"state": outdoor},
-                       writer.SHIFT: {"state": shift},
+                       writer.SHIFT: {"state": shift}, saving.ALIVE: {"state": "unknown"},
                        writer.HEATING: {"state": heating, "last_changed": changed.isoformat()}}
         self.calls, self.notes, self.alive, self.fail = [], [], [], False
 
@@ -210,6 +210,49 @@ class TestSaving(unittest.TestCase):
         self.ha.states[writer.SHIFT] = {"state": "0.0"}  # the unit's schedule, or a person, right after
         self.run_minutes(T0 + dt.timedelta(minutes=3), 2)
         self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat"), ("set_value", -1)])
+
+    def test_a_shift_that_keeps_coming_back_is_lowered_at_once_three_times_only(self):  # second review
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0)]))
+        for m in range(40):
+            self.now = T0 + dt.timedelta(minutes=m)
+            if m:
+                self.ha.states[writer.SHIFT] = {"state": "3.0"}  # falls back after each write
+            self.saver.tick(self.now)
+        shifts = [c for c in self.ha.calls if c[0] == "set_value"]
+        # three at once (minutes 0, 1, 2), then every 15 minutes (17, 32)
+        self.assertEqual(len(shifts), 5)
+
+    def test_no_writes_while_the_sign_of_life_fails(self):  # second review
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0), (0, 0.0)]))
+        real = self.ha.call
+        self.ha.call = lambda d, s, data: (_ for _ in ()).throw(OSError("refused")) if d == "input_datetime" \
+            else real(d, s, data)
+        self.run_minutes(T0, 70)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])  # the pass in which it first failed
+        self.ha.call = real
+        self.run_minutes(T0 + dt.timedelta(minutes=70), 2)
+        self.assertEqual(self.ha.calls, [("set_value", 2), ("set_hvac_mode", "off")])
+
+    def test_without_the_helper_of_the_sign_of_life_nothing_is_written(self):
+        self.make(heating="heat", shift="0.0")
+        del self.ha.states[saving.ALIVE]
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 3)
+        self.assertEqual(self.ha.calls, [])
+        self.assertEqual(self.events("saving cannot control")[0]["kind"], "inputs")
+
+    def test_an_outdoor_reading_that_is_no_number(self):
+        self.make(heating="heat", shift="0.0", outdoor="nan")
+        self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0)]))
+        self.run_minutes(T0, 3)
+        self.assertEqual(self.ha.calls, [])
+
+    def test_an_old_off_does_not_hold_back_a_dry_runs_sign_of_life(self):
+        self.record.write(T0 - dt.timedelta(days=60), writer.HEATING, "off", "done")
+        self.make(dry_run=True)
+        self.run_minutes(T0, 3)
+        self.assertEqual(len(self.ha.alive), 3)
 
     def test_the_limit_follows_a_colder_hour_but_not_back(self):
         self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(0, 0.0), (1, 3.0), (1, 3.0)]))
