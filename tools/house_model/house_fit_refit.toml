@@ -1,0 +1,32 @@
+# Refit of the house model and the unit model with a minimum power (refit.py), over the record
+# from 2026-11-21, house fitted to 2026-12-26. Not adopted: house_fit.toml stays the shadow run's.
+# Method and figures: design/research/house-unit-refit.md.
+
+[house]
+C_l = 23.9604
+C_u = 61.268
+UA = 0.242522
+G_lu = 0.74703
+m0 = 0.010833
+m1 = 0.00762559
+g = 3.27901
+w = 0.127687
+
+[unit_model]
+# unit_model.py's parameters
+K = 0.47282
+q_min = 3.77713
+q_min_slope = 0.101589
+q_max = 7.7951
+q_max_slope = 0.104306
+cycle_frac = 0.765973
+start_rate = 0.00894677
+eta = 0.738389
+approach = 3.69838
+defrost = 0.281355
+aux_kw = 0.2788
+start_kwh = 0.131856
+
+[inputs]
+# The fit period's mean wind.
+wind_ms = 3.14
