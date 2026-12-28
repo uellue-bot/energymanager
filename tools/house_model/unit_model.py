@@ -12,8 +12,15 @@ house_fit_refit.toml):
 - eta, approach: COP = eta x Carnot COP between the condensing temperature (leaving water
   - 0.2 x delta T + approach / 2) and the evaporating temperature (outdoor - approach / 2);
 - defrost: the share of heat lost to defrosting well below DEFROST_C;
-- aux_kw: electricity while room heating is on, besides the compressor (pump, controls);
-- start_kwh, start_rate: electricity per start, and starts per hour while the unit cycles.
+- aux_kw: electricity while room heating is on, besides the compressor (pump, controls); set,
+  not fitted;
+- stop_kwh: electricity lost per stop of the compressor (the restart that follows it);
+- stop_c: stops per hour per unit of missing load at an overshoot of 2 K (stops_per_hour).
+
+Cycling costs through the stops (principal, 2026-12-28: "when it is cycling, COP drops
+significantly ... the best COP is achieved when the unit runs for long stretches ...
+uninterrupted"). A cost per hour switched on fits the panel's days as well and would favour
+short runs instead; the data cannot tell the two apart (research note, second look).
 
 What the unit does at a target (principal, 2026-12-24): at its minimum power the compressor
 gives q_min. The water settles where the floor takes exactly that,
@@ -83,10 +90,17 @@ def cop(u, leaving_water_c, outdoor, heat_kw):
     return u["eta"] * t_cond / jnp.maximum(t_cond - t_evap, 5.0) * (1 - defrost)
 
 
-def electricity(u, heat_kw, leaving_water_c, outdoor, on, cycling_share):
-    """Electricity (kW) for the heat, with the auxiliaries while on and the starts while cycling."""
-    return (heat_kw / cop(u, leaving_water_c, outdoor, heat_kw)
-            + on * (u["aux_kw"] + cycling_share * u["start_rate"] * u["start_kwh"]))
+def stops_per_hour(u, outdoor, heat_kw, overshoot=OVERSHOOT_K):
+    """Stops of the compressor per hour while room heating is on: none at or above the minimum
+    heat, more the further the heat the floor takes lies below it, and half as many at twice
+    the overshoot. In the record: about 3.7 an hour at 45 % of the minimum heat and 2 K."""
+    missing = smax(1.0 - heat_kw / q_min(u, outdoor), 0.0, 0.05)
+    return u["stop_c"] * missing * 2.0 / overshoot
+
+
+def electricity(u, heat_kw, leaving_water_c, outdoor, on, stops_h):
+    """Electricity (kW) for the heat, with the auxiliaries while on and the stops per hour."""
+    return heat_kw / cop(u, leaving_water_c, outdoor, heat_kw) + on * (u["aux_kw"] + stops_h * u["stop_kwh"])
 
 
 def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoot=OVERSHOOT_K):
@@ -119,7 +133,8 @@ def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoo
         fl = house.floor_temperature(x)
         q, lw = heat(u, to, fl, tgt, overshoot)
         q = gate * q
-        e = electricity(u, q, lw, to, gate, cycling(u, to, fl, tgt, overshoot))
+        # a restart after an off period is one more stop
+        e = electricity(u, q, lw, to, gate, stops_per_hour(u, to, q, overshoot) + restart / STEP_H)
         x_new = x + STEP_H / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
         return (x_new, on, ref, since + STEP_H), (x_new, q, e, lw)
 

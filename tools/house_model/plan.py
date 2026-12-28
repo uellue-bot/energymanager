@@ -33,6 +33,11 @@ SHIFTS = np.arange(-5.0, 6.0)
 MAX_OFF_WINDOWS = 2
 OFF_LENGTHS = range(1, 7)
 SWEEPS = 3
+# A family limited only by the unit's range and whole hours (principal, 2026-12-28): any
+# target from 25 to 37 °C (the shift from -12 to +12 K around the curve, clipped to the
+# unit's limits), chosen for 6 h, then 3 h, then single hours; off windows of up to a day,
+# added until none pays. Planner(..., **WIDE).
+WIDE = {"shifts": np.arange(-12.0, 13.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25)}
 
 
 class Missing(Exception):
@@ -112,15 +117,21 @@ def wear_history(d, end, cfg):
 
 def heat_content(p, x):
     """kWh of heat in the house model's state above 0 °C (only differences matter)."""
-    return house.FIXED["C_s"] * (x[0] + x[2]) + p["C_l"] * x[1] + p["C_u"] * x[3]
+    return p.get("C_s", house.FIXED["C_s"]) * (x[0] + x[2]) + p["C_l"] * x[1] + p["C_u"] * x[3]
 
 
 class Planner:
-    def __init__(self, p, k, cfg, simulate=unit.simulate, stored_heat_cop=None):
+    def __init__(self, p, k, cfg, simulate=unit.simulate, stored_heat_cop=None, shifts=SHIFTS,
+                 blocks=(BLOCK_H,), max_off_windows=MAX_OFF_WINDOWS, off_lengths=OFF_LENGTHS):
         """k: unit.py's K, or the parameters of another unit model whose simulate() takes the
         same arguments (unit_model.simulate); stored_heat_cop(outdoor) values the stored heat,
-        by default with house.cop at 30 °C leaving water."""
+        by default with house.cop at 30 °C leaving water. The plan family: the shifts tried,
+        the block lengths the shift is chosen in (hours, one pass of sweeps each, in the order
+        given), the number of off windows added at most and their lengths. WIDE holds a
+        family limited only by the unit's range and whole hours."""
         self.p, self.k, self.cfg = p, k, cfg
+        self.shifts, self.blocks = np.asarray(shifts, float), tuple(blocks)
+        self.max_off_windows, self.off_lengths = max_off_windows, off_lengths
         self.stored_heat_cop = stored_heat_cop or (lambda outdoor: float(house.cop(p["ETA"], 30.0, outdoor)))
         lim = cfg["limits"]
         self.rise, self.window = lim["restart_rise_max_k"], lim["restart_window_h"]
@@ -197,10 +208,10 @@ class Planner:
         for shift0 in (np.asarray(baseline_shift, float), np.zeros(HOURS)):
             on, shift = np.ones(HOURS), shift0.copy()
             cost, on, shift = self._descend(fc, state, on, shift)
-            for _ in range(MAX_OFF_WINDOWS):
+            for _ in range(self.max_off_windows):
                 cand_on = [on]
                 for s in range(HOURS):
-                    for n in OFF_LENGTHS:
+                    for n in self.off_lengths:
                         if s + n <= HOURS and on[s:s + n].all():
                             c = on.copy()
                             c[s:s + n] = 0
@@ -219,14 +230,18 @@ class Planner:
 
     def _descend(self, fc, state, on, shift):
         cost = self.evaluate(fc, state, on[None], shift[None])[0][0]
-        for _ in range(SWEEPS):
-            improved = False
-            for b in range(0, HOURS, BLOCK_H):
-                cand = np.repeat(shift[None], SHIFTS.size, 0)
-                cand[:, b:b + BLOCK_H] = SHIFTS[:, None]
-                totals, _ = self.evaluate(fc, state, np.repeat(on[None], SHIFTS.size, 0), cand)
-                if totals.min() < cost - 1e-6:
-                    cost, shift, improved = totals.min(), cand[totals.argmin()], True
-            if not improved:
-                break
+        shifts = self.shifts
+        for block in self.blocks:
+            for _ in range(SWEEPS):
+                improved = False
+                for b in range(0, HOURS, block):
+                    if not on[b:b + block].any():
+                        continue  # the shift does nothing while room heating is off
+                    cand = np.repeat(shift[None], shifts.size, 0)
+                    cand[:, b:b + block] = shifts[:, None]
+                    totals, _ = self.evaluate(fc, state, np.repeat(on[None], shifts.size, 0), cand)
+                    if totals.min() < cost - 1e-6:
+                        cost, shift, improved = totals.min(), cand[totals.argmin()], True
+                if not improved:
+                    break
         return cost, on, shift

@@ -16,7 +16,7 @@ Runs with jax, numpy and scipy (the image em-shadow-test), without diffrax.
 Steps:
 1. COP: the panel's daily heat H and electricity E, in whole kWh, are taken as true. The
    phase-power proxy gives the shape of the compressor's electricity over the day only. Then
-   H = (E - aux - starts x start_kwh) x the proxy-weighted mean COP of the day, which fits the
+   H = (E - aux x hours on - stops x stop_kwh) x the proxy-weighted mean COP of the day, which fits the
    COP model's parameters without the proxy's scale.
 2. Heat: each step's heat = the day's panel heat x proxy x COP, normalised over the day. Days
    without a panel figure use the proxy x the mean scale x COP.
@@ -49,12 +49,22 @@ STEP_H = unit.STEP_H
 PER_HOUR = unit.PER_HOUR
 ROUNDING_SD = 0.5 / np.sqrt(3)  # whole kWh on the panel: uniform error of +-0.5 kWh
 
-# As in fit_two_zone.py (which needs diffrax): priors, residual scale, start state, and the
-# times a thermometer did not read the room.
+# Priors as in fit_two_zone.py (which needs diffrax), from the construction, except the solar
+# gain g: December's sun cannot identify it, so its prior is the early-December fit's value
+# (house_fit.toml). Start state, and the times a thermometer did not read the room.
 PRIOR = {"C_l": (12.0, 0.5), "C_u": (12.0, 0.5), "UA": (0.19, 0.3), "G_lu": (0.25, 0.7),
-         "m0": (0.04, 0.7), "m1": (0.01, 1.0), "g": (1.0, 1.0)}
+         "m0": (0.04, 0.7), "m1": (0.01, 1.0), "g": (0.05, 0.5)}
 W_PRIOR = 1.5
-SIGMA_Y_HOUR = 0.3  # K per hourly mean
+# The floors' top layer, where it differs from house.FIXED: the whole screed with the pipes,
+# 5 cm over about 51 m² per floor (1.4 kWh/K), not only its top 1.5 cm (0.45). With the larger
+# store the model's heat in the hours after an off period comes closer to the panel's (unit
+# fit's hourly heat error 0.62 against 0.76 kW; research note, second round).
+TOP_LAYER = {"C_s": 1.4}
+# K per hourly mean. The model's errors last a day or more, so the hourly values of a day are
+# weighted like one independent reading of 0.3 K (0.3 x sqrt(24)). At 0.3 K per hour the
+# 1250 hourly values outweighed the priors and the fit left the plausible range (g 3.3,
+# C_u 61 kWh/K; research note, second look).
+SIGMA_Y_HOUR = 1.5
 START_STATE = (19.0, 18.5)
 PLACED = {"dining": dt.datetime(2026, 11, 29, 15, tzinfo=TZ), "corridor": dt.datetime(2026, 11, 28, 17, tzinfo=TZ)}
 NOT_THE_ROOM = {"dining": [(dt.datetime(2026, 12, 5, 3, 0, tzinfo=TZ), dt.datetime(2026, 12, 5, 6, 15, tzinfo=TZ))]}
@@ -65,9 +75,15 @@ OVERSHOOT_FROM = dt.datetime(2026, 12, 19, 8, 0, tzinfo=TZ)
 TEST_VOTES = [dt.datetime(2026, 11, 28, 15, 27, s, tzinfo=dt.timezone.utc).timestamp() for s in (16, 19)] + \
     [dt.datetime(2026, 11, 28, 15, 39, 0, tzinfo=dt.timezone.utc).timestamp()]
 
-# COP model: centre and sigma of the priors (log-normal for the positive ones).
-COP_PRIOR = {"eta": (0.5, 0.3), "approach": (10.0, 0.5), "defrost": (0.1, 1.0),
-             "aux_kw": (0.03, 1.0), "start_kwh": (0.1, 1.0)}
+# COP model: centre and sigma of the priors (log-normal for the positive ones). The
+# electricity besides the compressor is set, not fitted: about 0.1 kW for pump and controls
+# (an estimate; fitted freely it came out at 0.27 kW and stood in for the cost of the stops).
+COP_PRIOR = {"eta": (0.5, 0.3), "approach": (10.0, 0.5), "defrost": (0.1, 1.0), "stop_kwh": (0.03, 1.0)}
+AUX_KW = 0.10
+# The panel's heat changed its level against the electricity when the unit was switched off
+# and on on 2026-11-23 (requirements S2); the COP is fitted on the days after it.
+COP_FROM = "2026-11-30"
+STOP_BELOW_KW = 0.3  # the phase-power proxy below this, with room heating on: the compressor stopped
 # Unit heat model: K, minimum and maximum heat, cycling level.
 HEAT_PRIOR = {"K": (0.6, 0.7), "q_min": (4.5, 0.3), "q_min_slope": (0.17, 1.0), "q_max": (8.0, 0.3),
               "q_max_slope": (0.1, 1.5), "cycle_frac": (0.5, 1.0)}
@@ -108,8 +124,13 @@ def load(data):
         if r["resolution"] == "day" and "partial" not in r["note"]:
             panel[r["period_start"]] = (float(r["heating_produced_kwh"]), float(r["heating_consumed_kwh"]))
     d["panel"] = panel
-    d["running"] = (d["space_heating"] > 0.3) & (d["tank"] == 0)
+    d["running"] = (d["space_heating"] > STOP_BELOW_KW) & (d["tank"] == 0)
     d["starts"] = unit.measured_starts(d["space_heating"]) * (d["tank"] == 0)
+    # stops of the compressor with room heating on, at the grid's 5 minutes: defrosts and the
+    # stops of cycling alike (shorter ones are not seen)
+    run = d["running"] & (d["heating_on"] == 1)
+    d["stops"] = np.zeros(run.size)
+    d["stops"][1:] = run[:-1] & ~run[1:] & (d["heating_on"][1:] == 1) & (d["tank"][1:] == 0)
     return d
 
 
@@ -126,11 +147,11 @@ def unpack(theta, prior):
 def cop_fit(d):
     """The COP model's parameters from the panel days. Returns the parameters, and per day
     (heat, electricity, the model's electricity and its rounding sd) for the report."""
-    days = [day for day in full_days(d) if day in d["panel"]]
+    days = [day for day in full_days(d) if day in d["panel"] and day >= COP_FROM]
     rough_heat = d["space_heating"] * 1.08 * np.asarray(house.cop(house.FIXED["ETA"], d["leaving_water"], d["outdoor"]))
     masks = np.array([d["day"] == day for day in days])
     on_h = masks @ (d["heating_on"] * (1 - d["tank"])) * STEP_H
-    n_starts = masks @ d["starts"]
+    n_stops = masks @ d["stops"]
     H = np.array([d["panel"][day][0] for day in days])
     E = np.array([d["panel"][day][1] for day in days])
     w = masks * d["space_heating"]
@@ -141,7 +162,7 @@ def cop_fit(d):
 
     def residuals(theta):
         u = unpack(theta, COP_PRIOR)
-        e_comp = E - u["aux_kw"] * on_h - u["start_kwh"] * n_starts
+        e_comp = E - AUX_KW * on_h - u["stop_kwh"] * n_stops
         mc = mean_cop(u)
         r = (H - e_comp * mc) / (ROUNDING_SD * jnp.sqrt(1 + mc ** 2))
         return jnp.concatenate([r, theta])
@@ -149,9 +170,10 @@ def cop_fit(d):
     sol = least_squares(lambda th: np.asarray(residuals(th)), np.zeros(len(COP_PRIOR)),
                         jac=lambda th: np.asarray(jax.jacfwd(residuals)(th)))
     u = {k: float(v) for k, v in unpack(sol.x, COP_PRIOR).items()}
+    u["aux_kw"] = AUX_KW
     mc = np.asarray(mean_cop(u))
-    model_e = H / mc + u["aux_kw"] * on_h + u["start_kwh"] * n_starts
-    return u, list(zip(days, H, E, model_e, n_starts, on_h))
+    model_e = H / mc + AUX_KW * on_h + u["stop_kwh"] * n_stops
+    return u, list(zip(days, H, E, model_e, n_stops, on_h))
 
 
 # --- 2. Heat -----------------------------------------------------------------------------
@@ -195,7 +217,7 @@ def house_unpack(theta):
     names = list(PRIOR)
     p = {k: jnp.exp(jnp.log(PRIOR[k][0]) + theta[i] * PRIOR[k][1]) for i, k in enumerate(names)}
     p["w"] = jax.nn.sigmoid(theta[len(names)] * W_PRIOR)
-    return {**p, **{k: v for k, v in house.FIXED.items()}}
+    return {**p, **house.FIXED, **TOP_LAYER}
 
 
 def house_fit(d, heat, train, start=None):
@@ -255,10 +277,13 @@ def unit_fit(d, states, heat, cop_u):
                         jac=lambda th: np.asarray(jax.jacfwd(residuals)(th)))
     u = {k: float(v) for k, v in unpack(sol.x, HEAT_PRIOR).items()}
     q, lw = um.heat(u, *args)
-    # starts per hour while cycling: the measured starts (after at least 20 minutes off),
-    # weighted by the model's cycling share
-    share = np.asarray(um.cycling(u, *args))
-    u["start_rate"] = float(np.sum(share * hourly(d["starts"])[use] * PER_HOUR) / max(share.sum(), 1e-9))
+    # stops per hour against the load missing below the minimum heat (um.stops_per_hour),
+    # on the hours without defrosts: least squares through the origin
+    out, ov = np.asarray(args[0]), np.asarray(args[3])
+    x = np.clip(1 - hq / np.asarray(um.q_min(u, out)), 0, None) * 2.0 / ov
+    stops = hourly(d["stops"])[use] * PER_HOUR
+    mild = out > um.DEFROST_C + 1
+    u["stop_c"] = float(np.sum(x[mild] * stops[mild]) / max(np.sum(x[mild] ** 2), 1e-9))
     return u, {"hours": int(use.sum()), "heat_rmse": float(np.sqrt(np.mean((np.asarray(q) - hq) ** 2))),
                "lw_rmse": float(np.sqrt(np.mean((np.asarray(lw) - hlw) ** 2)))}
 
@@ -330,7 +355,7 @@ def warm_edge(d, obs, switch_offs):
 
 def write_toml(path, p, u, wind, comment):
     lines = [f"# {line}" for line in comment.splitlines()] + ["", "[house]"]
-    lines += [f"{k} = {p[k]:.6g}" for k in p if k not in house.FIXED]
+    lines += [f"{k} = {p[k]:.6g}" for k in p if k not in house.FIXED or k in TOP_LAYER]
     lines += ["", "[unit_model]", "# unit_model.py's parameters"] + [f"{k} = {v:.6g}" for k, v in u.items()]
     lines += ["", "[inputs]", "# The fit period's mean wind.", f"wind_ms = {wind:.3g}"]
     with open(path, "w") as f:
@@ -342,7 +367,7 @@ def load_refit(path):
     import tomllib
     with open(path, "rb") as f:
         t = tomllib.load(f)
-    return {**t["house"], **house.FIXED}, t["unit_model"], t["inputs"]["wind_ms"]
+    return {**house.FIXED, **t["house"]}, t["unit_model"], t["inputs"]["wind_ms"]
 
 
 def main(data, fit_end, switch_offs_utc=()):
@@ -352,7 +377,7 @@ def main(data, fit_end, switch_offs_utc=()):
     cop_u, cop_days = cop_fit(d)
     log("COP fit:", ", ".join(f"{k}={v:.4g}" for k, v in cop_u.items()))
     for day, H, E, me, ns, oh in cop_days:
-        log(f"  {day}: panel {H:.0f}/{E:.0f} kWh, model electricity {me:5.1f}, starts {ns:.0f}, on {oh:4.1f} h")
+        log(f"  {day}: panel {H:.0f}/{E:.0f} kWh, model electricity {me:5.1f}, stops {ns:.0f}, on {oh:4.1f} h")
     heat, elec = measured_heat(d, cop_u)
     end = dt.datetime.fromisoformat(fit_end).replace(tzinfo=TZ).timestamp()
     train = d["t"] < end
@@ -378,7 +403,7 @@ def main(data, fit_end, switch_offs_utc=()):
             f"  outdoor {d['outdoor'][m].mean():4.1f}")
     np.savez(f"{data}/refit.npz", states=states, heat=heat, elec=elec, cl_states=xs, cl_q=q, cl_e=e, cl_lw=lw,
              **{k: d[k] for k in ("t", "Y", "outdoor", "pv", "household", "wind", "tank", "heating_on", "target",
-                                  "leaving_water", "space_heating", "total_load", "overshoot", "starts")})
+                                  "leaving_water", "space_heating", "total_load", "overshoot", "starts", "stops")})
     # the warm-ups hour by hour
     floor = np.asarray(house.floor_temperature(states))
     for i, off_h in warmups(d):

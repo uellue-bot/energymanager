@@ -2,7 +2,10 @@
 (unit.py, plan.py). Method: design/research/house-model-first-look.md.
 
 Units: hours, kW, K; capacities in kWh/K, conductances in kW/K. State x = (top layer and
-room of the ground floor, top layer and room of the upper floor).
+room of the ground floor, top layer and room of the upper floor). The top layer is the
+floor the heating water warms (C_s). The "room" is everything behind it that the
+thermometer follows: the air with the walls, furniture and concrete slabs (C_l, C_u); the
+model has no separate node for them, so a large fitted C_u is the building's mass, not air.
 """
 import tomllib
 from pathlib import Path
@@ -31,20 +34,22 @@ def cop(eta, leaving_water, outdoor):
 
 def derivative(p, x, outdoor, heat, pv, household, wind):
     """dx/dt for parameters p (fitted and FIXED), state x and the inputs at one time; heat is
-    the heat the heat pump puts into the floors (kW), split by floor area."""
+    the heat the heat pump puts into the floors (kW), split by floor area. A value of FIXED
+    that p carries too is taken from p (the refit tries other top layers)."""
+    p = {**FIXED, **p}
     ts_l, tr_l, ts_u, tr_u = x
     ua_l, ua_u = p["UA"] * UA_SHARE_L, p["UA"] * (1 - UA_SHARE_L)
     ua_b = p["UA"] * UA_SHARE_BASEMENT
     m = p["m0"] + p["m1"] * wind
-    q_l, q_u = FIXED["G_s"] * (ts_l - tr_l), FIXED["G_s"] * (ts_u - tr_u)
+    q_l, q_u = p["G_s"] * (ts_l - tr_l), p["G_s"] * (ts_u - tr_u)
     q_lu = p["G_lu"] * (tr_l - tr_u)
     # basement ceiling and incoming air together: the air takes up the ceiling's loss
     # as far as its flow allows, so the two lose max(ua_b, m) together, not their sum
     loss_l = (ua_l - ua_b) * (tr_l - outdoor) + jnp.maximum(ua_b, m) * (tr_l - outdoor)
-    d_room_l = (q_l - loss_l - q_lu + household + FIXED["PEOPLE"] + 0.5 * p["g"] * pv) / p["C_l"]
+    d_room_l = (q_l - loss_l - q_lu + household + p["PEOPLE"] + 0.5 * p["g"] * pv) / p["C_l"]
     d_room_u = (q_u - ua_u * (tr_u - outdoor) - m * (tr_u - tr_l) + q_lu + 0.5 * p["g"] * pv) / p["C_u"]
-    return jnp.stack([(heat * SHARE_L - q_l) / FIXED["C_s"], d_room_l,
-                      (heat * (1 - SHARE_L) - q_u) / FIXED["C_s"], d_room_u])
+    return jnp.stack([(heat * SHARE_L - q_l) / p["C_s"], d_room_l,
+                      (heat * (1 - SHARE_L) - q_u) / p["C_s"], d_room_u])
 
 
 def observe(p, x):
