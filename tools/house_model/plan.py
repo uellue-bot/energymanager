@@ -35,9 +35,13 @@ OFF_LENGTHS = range(1, 7)
 SWEEPS = 3
 # A family limited only by the unit's range and whole hours (principal, 2026-12-28): any
 # target from 25 to 37 °C (the shift from -12 to +12 K around the curve, clipped to the
-# unit's limits), chosen for 6 h, then 3 h, then single hours; off windows of up to a day,
-# added until none pays. Planner(..., **WIDE).
-WIDE = {"shifts": np.arange(-12.0, 13.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25)}
+# unit's limits), chosen for 6 h, then 3 h, then single hours; off windows of 1 to 24 h,
+# added until none pays or there are 8 (adjacent ones join, so room heating may stay off for
+# the whole plan). The plan's shift is given as the one in effect: the clipped target minus
+# the curve. Planner(..., **WIDE). One plan takes about 0.5 to 1.5 minutes on a desktop
+# processor against about 10 s for the default family.
+WIDE = {"shifts": np.arange(-12.0, 13.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25),
+        "effective_shift": True}
 
 
 class Missing(Exception):
@@ -122,7 +126,8 @@ def heat_content(p, x):
 
 class Planner:
     def __init__(self, p, k, cfg, simulate=unit.simulate, stored_heat_cop=None, shifts=SHIFTS,
-                 blocks=(BLOCK_H,), max_off_windows=MAX_OFF_WINDOWS, off_lengths=OFF_LENGTHS):
+                 blocks=(BLOCK_H,), max_off_windows=MAX_OFF_WINDOWS, off_lengths=OFF_LENGTHS,
+                 effective_shift=False):
         """k: unit.py's K, or the parameters of another unit model whose simulate() takes the
         same arguments (unit_model.simulate); stored_heat_cop(outdoor) values the stored heat,
         by default with house.cop at 30 °C leaving water. The plan family: the shifts tried,
@@ -132,6 +137,7 @@ class Planner:
         self.p, self.k, self.cfg = p, k, cfg
         self.shifts, self.blocks = np.asarray(shifts, float), tuple(blocks)
         self.max_off_windows, self.off_lengths = max_off_windows, off_lengths
+        self.effective_shift = effective_shift
         self.stored_heat_cop = stored_heat_cop or (lambda outdoor: float(house.cop(p["ETA"], 30.0, outdoor)))
         lim = cfg["limits"]
         self.rise, self.window = lim["restart_rise_max_k"], lim["restart_window_h"]
@@ -225,6 +231,10 @@ class Planner:
             if cost < best_cost:
                 best_cost, best = cost, (on, shift)
         on, shift = best
+        if self.effective_shift:
+            # a shift beyond the unit's limits does what the clipped one does: give that one
+            curve = np.asarray(unit.curve(fc.outdoor))
+            shift = np.asarray(unit.target(fc.outdoor, shift, self.cfg["limits"])) - curve
         _, details = self.evaluate(fc, state, on[None], shift[None])
         return {"start": fc.start, "on": on, "shift": shift, **details[0]}
 

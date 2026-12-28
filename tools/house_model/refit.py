@@ -23,7 +23,8 @@ Steps:
 3. House: the two-zone model (house.py) on that heat, priors as fit_two_zone.py's, least
    squares on the thermometers up to the fit's end, a free run after.
 4. Unit: unit_model.py's heat and leaving water on the house's floor temperature and the
-   recorded target, fitted to the hourly heat and leaving water from 2026-12-19 (overshoot 4 K).
+   target, fitted to the hourly heat and leaving water from 2026-11-29 (each hour with its
+   overshoot, 2 K before 2026-12-19 and 4 K after); the stops per hour likewise.
 5. Check: unit and house model together on the recorded on/off, tank and target (closed
    loop), against the thermometers and the panel per day; the warm-ups hour by hour.
 6. The too-warm edge from the warm votes and the evenings switched off as too warm.
@@ -259,9 +260,10 @@ def hourly(a):
 
 
 def unit_fit(d, states, heat, cop_u):
-    """Heat parameters of unit_model on the hours from OVERSHOOT_FROM with room heating on and
-    no tank heating throughout (from the thermometers' placing): hourly heat and mean leaving
-    water, each hour with the overshoot set then."""
+    """Heat parameters of unit_model on the hours with room heating on and no tank heating
+    throughout, from the dining thermometer's placing (2026-11-29): hourly heat and mean
+    leaving water, each hour with the overshoot set then (2 K before OVERSHOOT_FROM, 4 K
+    after) and, before the shift was recorded, the target of the six-step schedule."""
     floor = np.asarray(house.floor_temperature(states))
     clean = hourly(((d["heating_on"] == 1) & (d["tank"] == 0)).astype(float)) == 1
     use = clean & (hourly(d["t"]) >= PLACED["dining"].timestamp())
@@ -280,7 +282,7 @@ def unit_fit(d, states, heat, cop_u):
     # stops per hour against the load missing below the minimum heat (um.stops_per_hour),
     # on the hours without defrosts: least squares through the origin
     out, ov = np.asarray(args[0]), np.asarray(args[3])
-    x = np.clip(1 - hq / np.asarray(um.q_min(u, out)), 0, None) * 2.0 / ov
+    x = np.asarray(um.missing_load(hq / np.asarray(um.q_min(u, out)))) * 2.0 / ov
     stops = hourly(d["stops"])[use] * PER_HOUR
     mild = out > um.DEFROST_C + 1
     u["stop_c"] = float(np.sum(x[mild] * stops[mild]) / max(np.sum(x[mild] ** 2), 1e-9))
@@ -295,8 +297,8 @@ def closed_loop(p, u, d, x0, i0=0, i1=None):
     drive["on"] = d["heating_on"][sl]
     # the overshoot changed once: up to the change with 2 K, from there with 4 K
     old = d["overshoot"][sl] < 3
-    if not old.any():
-        xs, q, e, lw, _ = um.simulate(p, u, x0, drive, overshoot=4.0)
+    if not old.any() or old.all():
+        xs, q, e, lw, _ = um.simulate(p, u, x0, drive, overshoot=2.0 if old.all() else 4.0)
     else:
         k = int(np.argmin(old))
         xs_a, q_a, e_a, lw_a, carry = um.simulate(p, u, x0, {n: v[:k] for n, v in drive.items()}, overshoot=2.0)

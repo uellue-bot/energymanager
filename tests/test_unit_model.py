@@ -72,6 +72,23 @@ class UnitModel(unittest.TestCase):
         self.assertAlmostEqual(float(um.stops_per_hour(U, 7.0, 2.0, 2.0)), 3.0, delta=0.05)
         self.assertAlmostEqual(float(um.stops_per_hour(U, 7.0, 2.0, 4.0)), 1.5, delta=0.05)
 
+    def test_no_stops_and_only_the_auxiliaries_when_on_without_heat(self):
+        self.assertAlmostEqual(float(um.stops_per_hour(U, 12.0, 0.0)), 0.0, places=6)
+        q, lw = um.heat(U, 12.0, 30.0, 25.0)  # the floor warmer than the water the unit would hold
+        self.assertEqual(float(q), 0.0)
+        e = float(um.electricity(U, q, lw, 12.0, 1.0, um.stops_per_hour(U, 12.0, q)))
+        self.assertAlmostEqual(e, U["aux_kw"], places=6)
+
+    def test_a_restart_into_tank_heating_still_costs_one_stop(self):
+        n = 24
+        drive = {"outdoor": np.full(n, 7.0), "pv": np.zeros(n), "household": np.full(n, 0.3),
+                 "wind": np.full(n, 2.0), "on": np.ones(n), "tank": np.r_[np.ones(6), np.zeros(n - 6)],
+                 "target": np.full(n, 36.0)}
+        x0 = np.array([24.0, 20.5, 24.0, 20.0])
+        e_on = np.asarray(um.simulate(P, U, x0, drive, carry0=(1.0, 0.0, 1e9))[2]).sum() * um.STEP_H
+        e_restart = np.asarray(um.simulate(P, U, x0, drive, carry0=(0.0, 0.0, 1e9))[2]).sum() * um.STEP_H
+        self.assertAlmostEqual(e_restart - e_on, U["stop_kwh"], places=6)
+
     def test_stops_cost_electricity(self):
         steady = float(um.electricity(U, 2.0, 28.0, 7.0, 1.0, 0.0))
         cycling = float(um.electricity(U, 2.0, 28.0, 7.0, 1.0, 3.0))
@@ -124,7 +141,18 @@ class PlannerWithUnitModel(unittest.TestCase):
         self.assertLessEqual(wide["cost"]["total"], narrow["cost"]["total"] + 1e-6)
         self.assertGreaterEqual(int((narrow["on"] == 0).sum()), 1)
         self.assertGreaterEqual(int((wide["on"] == 0).sum()), int((narrow["on"] == 0).sum()))
-        self.assertTrue((np.abs(wide["shift"]) <= 12).all())
+
+    def test_the_wide_family_gives_the_shift_in_effect(self):
+        cfg = costs.load()
+        start = dt.datetime(2026, 12, 4, 5, tzinfo=dt.timezone.utc)
+        outdoor = np.full(plan.HOURS, 12.0)  # the curve is at its floor of 25 °C: no shift below 0 does anything
+        fc = plan.Forecast(start, outdoor, np.zeros(plan.HOURS), np.full(plan.HOURS, 0.3),
+                           np.full(plan.HOURS, 0.4), np.full(plan.HOURS, 2.0))
+        state = plan.State(np.array([24.0, 21.5, 24.0, 21.0]), 0.5, 0.5)
+        pl = plan.Planner(P, U, cfg, simulate=um.simulate, **plan.WIDE).make(fc, state, np.zeros(plan.HOURS))
+        target = 25.0 + pl["shift"]
+        self.assertTrue((target >= cfg["limits"]["leaving_water_min_c"] - 1e-9).all())
+        self.assertTrue((target <= cfg["limits"]["leaving_water_max_c"] + 1e-9).all())
 
 
 if __name__ == "__main__":

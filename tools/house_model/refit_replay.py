@@ -104,7 +104,7 @@ def main(data, *starts):
               ", ".join(f"{k} {v:.2f}" for k, v in pl["cost"].items() if k != "total"))
         print(f"  six-step terms: " + ", ".join(f"{k} {v:.2f}" for k, v in base[0]["cost"].items() if k != "total"))
         print(f"  heat pump {pl['hp_kwh'].sum():.1f} kWh against {base[0]['hp_kwh'].sum():.1f}; hours below the edge"
-              f" {pl['below_edge_h']}, above 21 °C {pl['above_warm_h']} (six-step {base[0]['below_edge_h']}, {base[0]['above_warm_h']})")
+              f" {pl['below_edge_h']}, above {cfg['too_warm']['threshold_c']:.0f} °C {pl['above_warm_h']} (six-step {base[0]['below_edge_h']}, {base[0]['above_warm_h']})")
         # the settling point along the plan's own run, and the targets against it
         drive = planner.drive(fc, pl["on"], pl["shift"])
         xs, q, e, lw, _ = um.simulate(p, u, state.x, drive, planner.rise, planner.window, state.carry)

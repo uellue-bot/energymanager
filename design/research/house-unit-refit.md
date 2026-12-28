@@ -6,6 +6,64 @@ Provenance: run on 2026-12-28 with `tools/house_model/refit.py` and `refit_repla
 
 ## For people
 
+**Second round, 2026-12-28** (the session's main agent; `refit.py`, `unit_model.py`, `plan.py` and `refit_replay.py` as committed after it; figures in `house_fit_refit.toml`). It replaces the first round's fitted values, warm-up table and replay further down; the "second look" below it gives the reasons.
+
+What changed:
+- **House fit:** each hourly room value is weighted at 1.5 K, the priors are those from the construction, and the solar gain is held near the early-December value.
+- **The floor's top layer** is the whole screed with the pipes (1.4 kWh/K per floor), not its top 1.5 cm (0.45). The model's power after an off period was 15–20 % low before; the unit fit's hourly heat error fell from 0.76 to 0.62 kW.
+- **COP:** fitted on the 28 panel days after the unit's restart of 23 November, with 0.10 kW set for pump and controls and a loss per stop (shape B of the second look; the principal, 2026-12-28: "when it is cycling, COP drops significantly").
+- **Stops:** per hour 6.2 × the share of the minimum heat the floor does not take × 2 K / overshoot. In the record that is about 3.7 an hour at 45 % of the minimum heat with the 2 K overshoot, and about half as many at 4 K.
+- **The plan's search** covers any target from 25 to 37 °C by the hour and off windows of any length and number (principal, 2026-12-28).
+
+| Fitted | Second round | Early December |
+|---|---|---|
+| C_l, ground floor: air, walls, furniture, slab (kWh/K) | 12.8 | 13.1 |
+| C_u, upper floor: the same; stands for the building's slow mass | 104 | 18.2 |
+| UA, conduction outdoors (kW/K) | 0.149 | 0.169 |
+| m0 + m1 × wind, air exchange (kW/K at 3 m/s) | 0.043 + 0.027 | 0.005 + 0.017 |
+| G_lu, between floors (kW/K) | 0.63 | 0.45 |
+| g, solar gain per kW PV | 0.054 | 0.05 |
+| Unit: minimum heat at 7 °C, per K outdoors | 4.08 kW, +0.12 kW/K | none |
+| Unit: leaving water to screed K | 0.44 kW/K | 0.29 kW/K × (target − floor) |
+| COP | 0.67 × Carnot with 11.3 K between water and air in all, defrost loss up to 18 %, 0.10 kW while on, 0.030 kWh per stop | 0.403 × Carnot (5 K + 5 K) |
+
+| Check | Dining room | Upper corridor |
+|---|---|---|
+| House on the measured heat, fitted to 25 Dec | 0.33 K | 0.29 K |
+| The same, free run 26–28 Dec | 0.20 K | 0.35 K |
+| Unit and house together, to 25 Dec | 0.48 K | 0.58 K |
+| The same, 26–28 Dec | 0.19 K | 0.39 K |
+
+Daily heat / electricity, unit and house together against the panel: 20 Dec 69/14.3 (73/15), 21 Dec 61/13.0 (64/13), 22 Dec 52/11.0 (55/12), 23 Dec 68/14.0 (71/13), 24 Dec 69/13.4 (74/15), 25 Dec 18/3.3 (18/3), 26 Dec 27/5.1 (29/5), 27 Dec 61/12.8 (64/14). The model's heat is 0–7 % low and its electricity within 1.6 kWh.
+
+Warm-ups after long off periods, model against data, hour by hour since switching on (heat in kW; COP with the panel's rounding range):
+
+| Warm-up | Heat, data | Heat, model | COP, data | COP, model |
+|---|---|---|---|---|
+| 25 Dec, 11 °C, 17 h off | 4.4, 4.7, 4.4 | 4.7, 5.1, 4.7 | 6.5, 5.9, 5.8 (4.8–8.0) | 5.8, 5.6, 5.5 |
+| 26 Dec, 9 °C, 18 h off | 5.3, 5.4, 4.9, 5.2, 5.3 | 4.5, 5.3, 5.0, 4.9, 4.5 | 6.2, 5.9, 5.9, 5.7, 5.5 (4.9–7.0) | 5.6, 5.5, 5.3, 5.2, 5.0 |
+| 27 Dec, 6 °C, 14 h off | 6.3, 5.3, 4.7, 4.9, 3.9, 4.5 | 5.6, 5.2, 4.4, 4.7, 4.2, 4.2 | 4.5–4.7 (4.3–4.9) | 4.8–4.9 |
+
+Too-warm edge on this model: 20.55 °C at the dining thermometer, 0.45 K below the 21 °C of `plan_costs.toml` (69 points; not changed in the cost figures).
+
+**Replay with the wide search** (48 h plans from 01:00 local, forecasts as issued, comfort edge 19.2 °C on the thermometer's scale, as the shadow run uses):
+
+| Plan from | Start, dining (model) | On hours of 48 | What it chooses | Heat pump kWh, plan / six-step | Cost, plan / six-step |
+|---|---|---|---|---|---|
+| 24 Dec | 20.9 °C | 4 | coasts a day, then 4 h at 28–30 °C | 3.0 / 21.9 | 9.12 / 11.21 € |
+| 25 Dec | 21.2 °C | 2 | coasts | 1.6 / 21.1 | 9.75 / 11.83 € |
+| 26 Dec | 20.3 °C | 8 | off to 15 h, 4 h at 29–30 °C, 2 h off, 4 h at 29 °C | 5.8 / 25.7 | 11.07 / 12.59 € |
+| 27 Dec | 19.9 °C | 8 | 3 h in the night, 5 h the next morning, 28–30 °C | 6.2 / 26.8 | 10.88 / 12.99 € |
+| 24 Dec, house cooled to 19.5 °C | 19.5 °C | 19 | six runs of 1–6 h at 26–30 °C | 13.3 / 23.8 | 9.35 / 10.54 € |
+| 27 Dec, house cooled to 19.5 °C | 19.5 °C | 12 | 2 h in the night and 3 h in the morning at 29–31 °C, 18 h off, then runs in the mildest hours | 9.4 / 27.5 | 11.00 / 12.77 € |
+
+- **The plan heats in runs of a few hours and stays off in between.** No rule asks for it.
+- **The targets come out near 2 K below the model's settling point:** day means between −3.2 and +1.0 K around it; the water runs about 2 K above the target at 3.5–4.5 kW.
+- **The plans let the dining room sit a little below the edge** for 5–11 of the 48 hours (comfort cost 0.02–0.20 €), and end with the house cooler than they found it, which the stored-heat term prices (2–3 € in the plans from the real state).
+- **How far the house can coast rests on the large C_u.** The free run over 24–28 December, with room heating off for 14–18 h at a time, supports it for a day; two days off in a row were not in the record.
+- One plan takes about 80 s on the development machine with the wide search.
+- The code of both rounds was reviewed by an agent that did not write it (2026-12-28): no change in the running shadow plan's or the governor's behaviour; its findings in the new code were fixed before these figures were made, except two left for the principal: whether the screed's limit of 10 K in 2 h applies to the target or to the water (the water can settle up to about 3 K above a capped target), and that `house.load_figures` cannot read this fit (use `refit.load_refit`).
+
 **Second look, 2026-12-28** (by the session's main agent, on the same data; scripts not kept in the repository). It corrects three conclusions below:
 
 - **The house refit's implausible values came from the fit's weights, not from the house.** The fit treated about 1250 hourly room values as independent readings of 0.3 K each. They hang together over a day or more, so tiny gains in fit outweighed the building's priors, and the fit pushed solar gain to 3.3 and the upper store to 61 kWh/K. The fit was repeated with each hourly value weighted at 1.5 K (as if one independent reading per day) and the priors centred on the early-December fit:

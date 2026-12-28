@@ -26,9 +26,12 @@ What the unit does at a target (principal, 2026-12-24): at its minimum power the
 gives q_min. The water settles where the floor takes exactly that,
 T_settle = T_floor + q_min / K. Target above it: the unit runs faster to reach the target,
 up to q_max. Target below it, settling point within the overshoot: the water stays at the
-settling point. Settling point above target + overshoot: the unit stops and starts; the
-water averages target + cycle_frac x overshoot. All switches are smoothed (SMOOTH_K) so the
-plan's gradients exist.
+settling point. Settling point further above: the unit stops and starts; the water averages
+target + cycle_frac x overshoot, which is also where the modelled water leaves the settling
+point (below the unit's own stop at target + overshoot, since it is an hourly mean).
+Stops are charged from the heat alone: as soon as the floor takes less than q_min
+(stops_per_hour); cycling() only reports the regime. All switches are smoothed (SMOOTH_K)
+so the plan's gradients exist.
 """
 import jax
 import jax.numpy as jnp
@@ -93,9 +96,19 @@ def cop(u, leaving_water_c, outdoor, heat_kw):
 def stops_per_hour(u, outdoor, heat_kw, overshoot=OVERSHOOT_K):
     """Stops of the compressor per hour while room heating is on: none at or above the minimum
     heat, more the further the heat the floor takes lies below it, and half as many at twice
-    the overshoot. In the record: about 3.7 an hour at 45 % of the minimum heat and 2 K."""
-    missing = smax(1.0 - heat_kw / q_min(u, outdoor), 0.0, 0.05)
-    return u["stop_c"] * missing * 2.0 / overshoot
+    the overshoot. In the record: about 3.7 an hour at 45 % of the minimum heat and 2 K.
+    Towards no heat at all the stops fall to none (IDLE_SHARE): a compressor that does not
+    start does not stop; the record has no hours below 30 % of the minimum heat."""
+    return u["stop_c"] * missing_load(heat_kw / q_min(u, outdoor)) * 2.0 / overshoot
+
+
+IDLE_SHARE = 0.2  # of the minimum heat: below about this the stops fade out
+
+
+def missing_load(share):
+    """The stops' measure of load: 1 - share of the minimum heat, none from a share of 1 up,
+    fading to none towards a share of 0. Shared with the fit of stop_c (refit.unit_fit)."""
+    return smax(1.0 - share, 0.0, 0.05) * jnp.tanh(share / IDLE_SHARE)
 
 
 def electricity(u, heat_kw, leaving_water_c, outdoor, on, stops_h):
@@ -106,7 +119,9 @@ def electricity(u, heat_kw, leaving_water_c, outdoor, on, stops_h):
 def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoot=OVERSHOOT_K):
     """Unit and house model in 5-minute steps, as unit.simulate (same drive, carry and restart
     limit on the target), with this module's unit. Returns the states after each step, the heat
-    and electricity of each step (kW), the leaving water in effect, and the carry at the end."""
+    and electricity of each step (kW), the leaving water the unit would hold (given also for
+    steps with room heating off or the tank heating, where no water flows to the floor), and
+    the carry at the end."""
     names = ("outdoor", "pv", "household", "wind", "on", "tank", "target")
     seq = jnp.stack([jnp.asarray(drive[n], dtype=float) for n in names], axis=1)
     cap = jnp.inf if rise_max is None else rise_max
@@ -133,8 +148,8 @@ def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoo
         fl = house.floor_temperature(x)
         q, lw = heat(u, to, fl, tgt, overshoot)
         q = gate * q
-        # a restart after an off period is one more stop
-        e = electricity(u, q, lw, to, gate, stops_per_hour(u, to, q, overshoot) + restart / STEP_H)
+        # a restart after an off period is one more stop, also when the tank heats first
+        e = electricity(u, q, lw, to, gate, stops_per_hour(u, to, q, overshoot)) + restart * u["stop_kwh"] / STEP_H
         x_new = x + STEP_H / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
         return (x_new, on, ref, since + STEP_H), (x_new, q, e, lw)
 
