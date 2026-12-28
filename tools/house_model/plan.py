@@ -162,9 +162,17 @@ class Planner:
     def evaluate(self, fc, state, on, shift):
         """Simulate candidates (on, shift: arrays of shape (n, 48)) and price them. Returns the
         total cost per candidate and the details of each."""
+        n = on.shape[0]
+        if self.effective_shift and n > 1:
+            # the wide family's batches come in many sizes, and each size is compiled anew:
+            # fill up to the next power of two with copies of the first candidate
+            fill = (1 << (n - 1).bit_length()) - n
+            on = np.concatenate([on, np.repeat(on[:1], fill, axis=0)])
+            shift = np.concatenate([shift, np.repeat(shift[:1], fill, axis=0)])
         xs, q, e, tgt, _ = self._batch(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry),
                                        self.drive(fc, on, shift))
-        xs, q, e, tgt = (np.asarray(a) for a in (xs, q, e, tgt))
+        xs, q, e, tgt = (np.asarray(a)[:n] for a in (xs, q, e, tgt))
+        on = on[:n]
         hours = [(fc.start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(HOURS)]
         out = []
         for c in range(on.shape[0]):

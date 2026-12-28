@@ -33,6 +33,7 @@ import house  # noqa: E402
 import inputs  # noqa: E402
 import plan  # noqa: E402
 import unit  # noqa: E402
+import unit_model  # noqa: E402
 
 UTC = dt.timezone.utc
 TZ = plan.TZ
@@ -162,11 +163,13 @@ def record(ha, archive, start, wind):
 
 # --- state estimate ------------------------------------------------------------------------
 
-def estimate(p, d, y, first):
+def estimate(p, d, y, first, heat=None):
     """The house model's states from index first to the end of the record: the model on the
-    measured heat, each step pulled GAIN of the way towards the thermometers (design 3).
+    measured heat (by default the electricity x house.py's COP), each step pulled GAIN of the
+    way towards the thermometers (design 3).
     Returns the states after each step (the last is the state at the record's end)."""
-    heat = np.asarray(house.cop(p["ETA"], d["leaving_water"], d["outdoor"])) * d["space_heating"]
+    if heat is None:
+        heat = np.asarray(house.cop(p["ETA"], d["leaving_water"], d["outdoor"])) * d["space_heating"]
     y_after = np.vstack([y[first + 1:], y[-1:]])  # the reading at the end of each step
     seq = jnp.asarray(np.column_stack([d["outdoor"][first:], heat[first:], d["pv"][first:], d["household"][first:],
                                        d["wind"][first:], y_after]))
@@ -215,10 +218,27 @@ def config(cfg=None):
 
 
 class Shadow:
-    def __init__(self, cfg=None, figures=house.FIT_FIGURES):
+    def __init__(self, cfg=None, figures=house.FIT_FIGURES, refit_figures=None):
+        """By default the house model and unit.py with house_fit.toml, as the research governor
+        uses them. With refit_figures (unit_model.FIGURES): the refitted house, unit_model.py
+        and the wide plan family, as the served shadow plan uses them."""
         self.cfg = config(cfg)
-        self.p, self.k, self.wind = house.load_figures(figures)
-        self.planner = plan.Planner(self.p, self.k, self.cfg)
+        self.u = None
+        if refit_figures is None:
+            self.p, self.k, self.wind = house.load_figures(figures)
+            self.planner = plan.Planner(self.p, self.k, self.cfg)
+        else:
+            self.p, self.u, self.wind = unit_model.load(refit_figures)
+            u = self.k = self.u
+            self.planner = plan.Planner(self.p, u, self.cfg, simulate=unit_model.simulate, **plan.WIDE,
+                                        stored_heat_cop=lambda t: float(unit_model.cop(u, 30.0, t, u["q_min"])))
+
+    def measured_heat(self, d):
+        """The heat for the state estimate with the refitted model; None for house.py's COP."""
+        if self.u is None:
+            return None
+        return np.asarray(unit_model.measured_heat(self.u, d["space_heating"], d["leaving_water"], d["outdoor"],
+                                                   d["heating_on"]))
 
     def prepare(self, ha, archive, collector, start, now):
         """The forecast and the house's estimated state for a plan of the 48 h from start, made
@@ -228,7 +248,7 @@ class Shadow:
         check_reports(ha, start)
         d, y = record(ha, archive, start, self.wind)
         first = y.shape[0] - ESTIMATE_DAYS * 24 * unit.PER_HOUR
-        xs = estimate(self.p, d, y, first)
+        xs = estimate(self.p, d, y, first, self.measured_heat(d))
         local_hour = np.array([dt.datetime.fromtimestamp(x, TZ).hour for x in d["t"]])
         plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
         end = d["t"].size
@@ -248,14 +268,18 @@ class Shadow:
         pl = self.planner.make(fc, state, regular_shift)
         _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular_shift[None])
         obs = np.asarray(house.observe(self.p, xs[-1]))
+        # with the refitted unit model both curves are the modelled water, else the targets
+        regular_lw = (self.target_hourly(fc, state, {"on": np.ones(plan.HOURS), "shift": regular_shift})
+                      if self.u else None)
         return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
                        {"dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
                         "corridor_model_c": float(obs[1]),
                         "corridor_measured_c": float(y[np.flatnonzero(np.isfinite(y[:, 1]))[-1], 1])
-                        if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0])
+                        if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0], regular_lw=regular_lw)
 
     def target_hourly(self, fc, state, pl):
-        """The plan's leaving-water target per hour, with the restart limit (None while off)."""
+        """The plan's leaving water per hour (None while off): the target with the restart limit,
+        or with the refitted unit model the water it holds for that target."""
         drive = self.planner.drive(fc, pl["on"], pl["shift"])
         _, _, _, tgt, _ = self.planner._run(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry), drive)
         return [float(v) if on else None for v, on in zip(unit.hourly(np.asarray(tgt)), pl["on"])]
@@ -269,9 +293,11 @@ STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_
              "dining_c", "regular_dining_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh")
 
 
-def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0):
+def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0,
+            regular_lw=None):
     """The served and stored plan: 48 hourly steps, the cost of plan and regular operation."""
-    regular_lw = np.asarray(unit.target(fc.outdoor, regular_shift, cfg["limits"]))
+    if regular_lw is None:
+        regular_lw = np.asarray(unit.target(fc.outdoor, regular_shift, cfg["limits"]))
     steps = []
     for h in range(plan.HOURS):
         hour = start + dt.timedelta(hours=h)
@@ -577,7 +603,8 @@ def main():
                                               unit_settings=env.get("EM_UNIT_SETTINGS")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"shadow: serving http://127.0.0.1:{env['EM_SHADOW_PORT']}/room-heating-plan", flush=True)
-    shadow = Shadow()
+    shadow = Shadow(refit_figures=unit_model.FIGURES)
+    efficiency_figures = Shadow()  # the efficiency view's estimate stays on house_fit.toml and unit.py's K
     while True:
         now = dt.datetime.now(UTC)
         settled = now.minute < RUN_AT_MIN
@@ -593,7 +620,7 @@ def main():
         if not settled:
             next_run = min(next_run, now + RETRY)
         try:  # once a day, after the hour's plan (change heat-pump-efficiency)
-            done = efficiency_once(shadow, env, now)
+            done = efficiency_once(efficiency_figures, env, now)
         except Exception:
             done = False
             print(f"{iso(now)} efficiency failed:\n{traceback.format_exc()}", flush=True)

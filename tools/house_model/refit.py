@@ -366,10 +366,7 @@ def write_toml(path, p, u, wind, comment):
 
 def load_refit(path):
     """House parameters (fitted and fixed) and the unit model's from house_fit_refit.toml."""
-    import tomllib
-    with open(path, "rb") as f:
-        t = tomllib.load(f)
-    return {**house.FIXED, **t["house"]}, t["unit_model"], t["inputs"]["wind_ms"]
+    return um.load(path)
 
 
 def main(data, fit_end, switch_offs_utc=()):
@@ -442,7 +439,7 @@ def main(data, fit_end, switch_offs_utc=()):
             log(f"  model {a:5.2f}  thermometer {b:5.2f}  {v:+d} {kind}")
     write_toml(f"{data}/house_fit_refit.toml", p, u, float(np.mean(d["wind"])),
                f"Refit of the house model and the unit model with a minimum power (refit.py), over the record\n"
-               f"from 2026-11-21, house fitted to {fit_end}. Not adopted: house_fit.toml stays the shadow run's.\n"
+               f"from 2026-11-21, house fitted to {fit_end}. The shadow run plans with it; the research governor keeps house_fit.toml.\n"
                f"Method and figures: design/research/house-unit-refit.md.")
     out.close()
 

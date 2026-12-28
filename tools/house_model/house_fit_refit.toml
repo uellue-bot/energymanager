@@ -1,5 +1,5 @@
 # Refit of the house model and the unit model with a minimum power (refit.py), over the record
-# from 2026-11-21, house fitted to 2026-12-26. Not adopted: house_fit.toml stays the shadow run's.
+# from 2026-11-21, house fitted to 2026-12-26. The shadow run plans with it; the research governor keeps house_fit.toml.
 # Method and figures: design/research/house-unit-refit.md.
 
 [house]

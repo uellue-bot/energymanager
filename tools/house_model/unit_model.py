@@ -1,6 +1,7 @@
 """The heat pump with a minimum power and a settling point, coupled to the house model: the
 unit model of the refit (design/research/house-unit-refit.md). An alternative to unit.py's
-K x (target - floor), which has neither; unit.py stays as it is for the shadow run.
+K x (target - floor), which has neither. The shadow run plans with this model; the research
+governor keeps unit.py.
 
 Units: hours, kW, K, °C. The parameters u are a dict (fitted by refit.py, saved in
 house_fit_refit.toml):
@@ -33,10 +34,15 @@ Stops are charged from the heat alone: as soon as the floor takes less than q_mi
 (stops_per_hour); cycling() only reports the regime. All switches are smoothed (SMOOTH_K)
 so the plan's gradients exist.
 """
+import tomllib
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 
 import house
+
+FIGURES = Path(__file__).with_name("house_fit_refit.toml")
 
 STEP_H = 5 / 60
 FLOW_KW_PER_K = 0.94   # 13.5 l/min of water: kW per K of delta T
@@ -116,9 +122,28 @@ def electricity(u, heat_kw, leaving_water_c, outdoor, on, stops_h):
     return heat_kw / cop(u, leaving_water_c, outdoor, heat_kw) + on * (u["aux_kw"] + stops_h * u["stop_kwh"])
 
 
+def load(path=FIGURES):
+    """House parameters (fitted and fixed), this unit model's and the wind from
+    house_fit_refit.toml."""
+    with open(path, "rb") as f:
+        t = tomllib.load(f)
+    return {**house.FIXED, **t["house"]}, t["unit_model"], t["inputs"]["wind_ms"]
+
+
+def measured_heat(u, electricity_kw, leaving_water_c, outdoor, on):
+    """Heat into the floors (kW) from the measured electricity of room heating: what is left
+    after the auxiliaries, times the COP, while room heating is on. Over the panel's days from
+    2026-11-30 its daily sum is 1.05 x the panel's heat, standard deviation 0.12."""
+    c = cop(u, leaving_water_c, outdoor, electricity_kw * 4.5)
+    return on * jnp.clip(electricity_kw - u["aux_kw"], 0.0, None) * c
+
+
 def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoot=OVERSHOOT_K):
-    """Unit and house model in 5-minute steps, as unit.simulate (same drive, carry and restart
-    limit on the target), with this module's unit. Returns the states after each step, the heat
+    """Unit and house model in 5-minute steps, as unit.simulate (same drive and carry), with
+    this module's unit. The restart limit holds for the water: for window_h after a restart
+    the target is held cycle_frac x overshoot below the floor temperature at the restart +
+    rise_max, since the water can settle that far above a target (principal, 2026-12-28).
+    Returns the states after each step, the heat
     and electricity of each step (kW), the leaving water the unit would hold (given also for
     steps with room heating off or the tank heating, where no water flows to the floor), and
     the carry at the end."""
@@ -134,7 +159,7 @@ def simulate(p, u, x0, drive, rise_max=None, window_h=2.0, carry0=None, overshoo
         restart = (on > 0.5) & (prev_on < 0.5)
         ref = jnp.where(restart, house.floor_temperature(x), ref)
         since = jnp.where(restart, 0.0, since)
-        tgt = jnp.where(since < window_h, jnp.minimum(tgt, ref + cap), tgt)
+        tgt = jnp.where(since < window_h, jnp.minimum(tgt, ref + cap - u["cycle_frac"] * overshoot), tgt)
         gate = on * (1 - tank)
 
         def f(y):

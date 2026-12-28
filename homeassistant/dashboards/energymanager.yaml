@@ -531,8 +531,8 @@ views:
                     text: Leaving water °C
               - id: shift
                 opposite: true
-                min: -8
-                max: 8
+                min: -12
+                max: 12
                 decimals: 0
                 apex_config:
                   title:
@@ -597,7 +597,7 @@ views:
                   const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
                   return rows.map(s => [new Date(s.start).getTime(), s.regular_leaving_water_c]);
               - entity: sensor.room_heating_plan
-                name: Plan, target
+                name: Plan, leaving water (model)
                 yaxis_id: lw
                 color: "#6a1b9a"
                 type: line

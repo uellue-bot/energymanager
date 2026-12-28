@@ -89,6 +89,22 @@ class UnitModel(unittest.TestCase):
         e_restart = np.asarray(um.simulate(P, U, x0, drive, carry0=(0.0, 0.0, 1e9))[2]).sum() * um.STEP_H
         self.assertAlmostEqual(e_restart - e_on, U["stop_kwh"], places=6)
 
+    def test_the_restart_limit_holds_for_the_water(self):  # principal, 2026-12-28
+        n = 24
+        drive = {"outdoor": np.full(n, 14.0), "pv": np.zeros(n), "household": np.full(n, 0.3),
+                 "wind": np.full(n, 2.0), "on": np.ones(n), "tank": np.zeros(n), "target": np.full(n, 37.0)}
+        x0 = np.array([24.0, 20.5, 24.0, 20.0])
+        lw = np.asarray(um.simulate(P, U, x0, drive, rise_max=10.0, window_h=2.0, carry0=(0.0, 0.0, 1e9))[3])
+        self.assertLessEqual(lw.max(), 24.0 + 10.0 + 0.3)  # 0.3: the smoothed switch
+        free = np.asarray(um.simulate(P, U, x0, drive, carry0=(0.0, 0.0, 1e9))[3])
+        self.assertGreater(free.max(), 35.0)
+
+    def test_measured_heat_is_zero_while_off_and_net_of_the_auxiliaries(self):
+        h = np.asarray(um.measured_heat(U, np.array([1.0, 1.0, 0.05]), 30.0, 7.0, np.array([1.0, 0.0, 1.0])))
+        self.assertAlmostEqual(h[0], 0.9 * float(um.cop(U, 30.0, 7.0, 4.5)), places=5)
+        self.assertEqual(h[1], 0.0)
+        self.assertEqual(h[2], 0.0)
+
     def test_stops_cost_electricity(self):
         steady = float(um.electricity(U, 2.0, 28.0, 7.0, 1.0, 0.0))
         cycling = float(um.electricity(U, 2.0, 28.0, 7.0, 1.0, 3.0))

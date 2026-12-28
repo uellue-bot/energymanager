@@ -194,6 +194,49 @@ class Figures(unittest.TestCase):
         self.assertEqual(s.cfg["comfort"]["edge_c"], s.cfg["comfort"]["shadow_edge_c"])
         self.assertEqual(s.cfg["comfort"]["edge_c"], 19.2)
 
+    def test_the_served_plan_uses_the_refitted_model_and_the_governor_does_not(self):  # principal, 2026-12-28
+        import unit_model
+        served, governor = shadow.Shadow(refit_figures=unit_model.FIGURES), shadow.Shadow()
+        self.assertGreater(served.p["C_s"], house.FIXED["C_s"])
+        self.assertIn("q_min", served.u)
+        self.assertTrue(served.planner.effective_shift)
+        self.assertIsNone(governor.u)
+        self.assertEqual(governor.p["C_s"], house.FIXED["C_s"])
+        self.assertEqual(len(governor.planner.shifts), len(plan.SHIFTS))
+        self.assertIsNone(governor.measured_heat({}))
+
+    def test_a_plan_on_the_refitted_model_as_served(self):
+        import unit_model
+        s = shadow.Shadow(refit_figures=unit_model.FIGURES)
+        start = dt.datetime(2026, 12, 27, 0, tzinfo=dt.timezone.utc)
+        fc = plan.Forecast(start, np.full(plan.HOURS, 7.0), np.zeros(plan.HOURS), np.full(plan.HOURS, 0.3),
+                           np.full(plan.HOURS, 0.4), np.full(plan.HOURS, s.wind))
+        state = plan.State(np.array([20.0, 19.5, 20.0, 19.5]), 0.5, 0.5, (0.0, 0.0, 1e9))
+        regular = np.zeros(plan.HOURS)
+        pl = s.planner.make(fc, state, regular)
+        _, (reg,) = s.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular[None])
+        out = shadow.payload(start, start, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {},
+                             on_before=0.0,
+                             regular_lw=s.target_hourly(fc, state, {"on": np.ones(plan.HOURS), "shift": regular}))
+        steps = out["steps"]
+        self.assertEqual(len(steps), plan.HOURS)
+        self.assertGreater(sum(st["on"] for st in steps), 0)
+        for st in steps:
+            self.assertEqual(st["leaving_water_c"] is None, st["on"] == 0)
+            if st["on"]:
+                self.assertTrue(24.0 <= st["leaving_water_c"] <= 40.0)
+                self.assertTrue(25.0 <= 27.25 + st["shift_k"] <= 37.0)  # the curve at 7 °C is 27.25
+        # the two hours after a restart: the water within 10 K of the floor, which is at most
+        # 20 °C at any restart here before the first heating
+        first = next(i for i, st in enumerate(steps) if st["on"])
+        for st in steps[first:first + 2]:
+            if st["on"]:
+                self.assertLess(st["leaving_water_c"], 20.0 + 10.0 + 0.1)
+
+    def test_the_efficiency_view_runs_on_the_old_figures(self):
+        s = shadow.Shadow()
+        self.assertIsInstance(s.k, float)
+
     def test_round_trip(self):
         import tempfile
         p, k, wind = house.load_figures()
