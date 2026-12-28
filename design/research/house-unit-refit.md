@@ -6,6 +6,37 @@ Provenance: run on 2026-12-28 with `tools/house_model/refit.py` and `refit_repla
 
 ## For people
 
+**Second look, 2026-12-28** (by the session's main agent, on the same data; scripts not kept in the repository). It corrects three conclusions below:
+
+- **The house refit's implausible values came from the fit's weights, not from the house.** The fit treated about 1250 hourly room values as independent readings of 0.3 K each. They hang together over a day or more, so tiny gains in fit outweighed the building's priors, and the fit pushed solar gain to 3.3 and the upper store to 61 kWh/K. The fit was repeated with each hourly value weighted at 1.5 K (as if one independent reading per day) and the priors centred on the early-December fit:
+
+  | | Refit below | Second look, fitted to 25 Dec | Second look, fitted to 18 Dec |
+  |---|---|---|---|
+  | UA (kW/K) | 0.243 | 0.189 | 0.187 |
+  | C_l (kWh/K) | 24.0 | 16.6 | 18.5 |
+  | C_u (kWh/K) | 61.3 | 92.7 | 98.9 |
+  | g, solar gain per kW PV | 3.3 | 0.075 | 0.074 |
+  | RMSE while fitted, dining / corridor | 0.30 / 0.22 K | 0.34 / 0.29 K | 0.33 / 0.30 K |
+  | RMSE after the fit's end | 0.75 / 0.60 K (26–28 Dec) | 0.36 / 0.39 K (26–28 Dec) | 0.36 / 0.27 K (19–28 Dec, all test days unseen) |
+
+  - With the panel's heat taken as true, the loss comes out at 0.19 kW/K, the design calculation's value.
+  - The upper floor's store stays implausibly large (93–99 kWh/K). The model has no node for the walls, which lag the weather by days (requirements 2.11), and this parameter takes that role.
+  - Days the model misses: 24 and 25 December read 0.3–0.6 K too cold, 27 December 0.3–0.5 K too warm.
+- **"The panel's heat is about 40 % more than house.py's COP gave" holds for single days only.** The ratio is 1.2–1.5 on cold days and on the test days, and 1.03–1.15 on the mild days of 13–19 December.
+- **The COP fit has two shapes the data cannot tell apart.** Both were fitted on the 28 panel days from 30 November; the sum of squared errors in units of the rounding is given for each:
+
+  | Shape | Fitted | Error sum | What it says to the plan |
+  |---|---|---|---|
+  | A, as below: electricity per hour switched on | 0.70 × Carnot, 0.27 kW while on | 115 | every hour on costs; short runs at higher power are best |
+  | B: electricity per stop | 0.54 × Carnot, 0.10 kW while on (set, for pump and controls), 0.037 kWh per stop | 126 | stops cost; a steady run is as good as a short one |
+  | Neither term (0.10 kW while on, no stop cost) | 0.48 × Carnot | 450 | does not fit: too little electricity on the days with 50–70 stops, too much on the steady days |
+
+  - Shape B has the more plausible figures for a heat pump (shape A needs 0.70 of Carnot and 0.27 kW of auxiliaries).
+  - Stops counted here are drops of the phase-power proxy below 0.3 kW at 5-minute resolution, 1–73 a day.
+- **With the 4 K overshoot, the COP shows no trend over targets of 28–34 °C** within the panel's rounding: 4.6–5.5 on 20–27 December at 6–10 °C outdoors. The days of 13–18 December (2 K overshoot, water at 27–28 °C, 55–73 stops a day) had 3.8–4.5.
+- **The replay's reading "every choice sits at a bound because stops are free" is not established.** On 24–27 December the house was above the comfort band (the principal switched heating off as too warm), so a plan that heats as little as allowed is what the cost function asks for. A replay from a state at the comfort edge was not run.
+- **27 December, stops the principal heard:** the 5-minute record shows two short drops in power while heating was on, at about 10:10 and 16:xx local, each with the leaving water 1 K lower and more power for some minutes after. That fits a defrost, but the data cannot show which. Finer data (30 s phase powers) were not looked at.
+
 **In short.** The unit model works for the warm-ups: from 25 to 27 December it gives the hourly heat within about 10 % and the COP within the panel's rounding, except on 27 December, where it is about 10 % too optimistic. The house refit is weaker than the one of early December: 0.30 K and 0.22 K while fitted, but 0.75 K and 0.60 K in the free run over 26–27 December, and 0.5–0.6 K when unit and house run together. On that model the plan does choose off periods by itself, but every choice sits at a bound of the plan family: two off windows of 6 h, the lowest shift, the 25 °C floor of the target. The targets come out 4–5.5 K below the "2 K below the settling point" check. The likely cause is that the model makes stopping and starting nearly free (see the last item).
 
 **Fit quality**, RMSE of the hourly room values against the thermometers:
