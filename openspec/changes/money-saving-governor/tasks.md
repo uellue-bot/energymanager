@@ -5,7 +5,7 @@
 - [x] 1.1 The principal answers the design's questions on the safe state, absences, following the last plan and the dry run. Done 2026-12-28 (items 212–214, 216), recorded in `design/requirements.md` S4b.
 - [x] 1.2 Acceptance examples for the new behaviour in `design/examples.md`, confirmed by the principal. Done 2026-12-28 (item 215): E38–E42, cited in the spec.
 - [x] 1.3 Archive the change `research-governor`. Done 2026-12-28 (item 217): `openspec/specs/heat-pump-governor/spec.md` exists and `openspec validate money-saving-governor` passes.
-- [ ] 1.4 The principal confirms that "carries on by itself" is read right (design question 2). Verify: the answer recorded in `design/requirements.md` S4b.
+- [x] 1.4 The principal confirms that "carries on by itself" is read right, and the heating period's dates. Done 2026-12-28 (items 218, 219), recorded in `design/requirements.md` S4b.
 
 ## 2. Plan
 
