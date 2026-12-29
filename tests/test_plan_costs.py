@@ -24,8 +24,8 @@ class Anchors(unittest.TestCase):
 
     def test_night_widens_the_band_but_not_upwards(self):
         day = CFG["comfort"]["edge_c"]
-        self.assertEqual(costs.edge(datetime(2026, 12, 4, 22, 0), CFG), day - 2)
-        self.assertEqual(costs.edge(datetime(2026, 12, 4, 5, 29), CFG), day - 2)
+        self.assertEqual(costs.edge(datetime(2026, 12, 4, 22, 0), CFG), day - 1)  # 1 K since 2026-12-29
+        self.assertEqual(costs.edge(datetime(2026, 12, 4, 5, 29), CFG), day - 1)
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 5, 30), CFG), day)
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 21, 29), CFG), day)
         self.assertGreater(costs.too_warm([22.0], CFG), 0.0)

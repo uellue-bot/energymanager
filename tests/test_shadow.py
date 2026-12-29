@@ -154,7 +154,7 @@ class Record(unittest.TestCase):
         gap = out["past"][24 - 5]  # the hour without a plan: nulls, a gap in the charts
         self.assertEqual(gap["start"], iso(START - dt.timedelta(hours=5)))
         self.assertTrue(all(gap[k] is None for k in shadow.STEP_KEYS if k != "edge_c"))
-        self.assertEqual(gap["edge_c"], 17.2)  # 02:00 local, night: the edge also where no plan was made
+        self.assertEqual(gap["edge_c"], 18.7)  # 02:00 local, night: the edge also where no plan was made
         self.assertTrue(all(s["shift_k"] == 0.0 for s in out["past"] if s is not gap))
 
     def test_no_plan_shown_as_current_when_stale(self):  # E2
@@ -192,7 +192,7 @@ class Figures(unittest.TestCase):
     def test_edge_on_the_thermometers_scale(self):  # principal, 2026-12-10
         s = shadow.Shadow()
         self.assertEqual(s.cfg["comfort"]["edge_c"], s.cfg["comfort"]["shadow_edge_c"])
-        self.assertEqual(s.cfg["comfort"]["edge_c"], 19.2)
+        self.assertEqual(s.cfg["comfort"]["edge_c"], 19.7)  # principal, 2026-12-29
 
     def test_the_served_plan_uses_the_refitted_model_and_the_governor_does_not(self):  # principal, 2026-12-28
         import unit_model
