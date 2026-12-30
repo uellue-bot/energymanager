@@ -8,11 +8,11 @@ Run the room-heating plan every hour on the live state of the house and the fore
 
 ### Requirement: A plan every hour, advice only
 
-Every hour, the shadow run SHALL make a 48 h plan for room heating (capability `room-heating-plan`) starting at the full hour, from the house's state estimated from the last three days of measurements, the latest temperature forecast, the latest solar headroom forecast's PV and the battery's state of charge. It SHALL write nothing to any device.
+Every hour, the shadow run SHALL make a plan for room heating over 60 h (capability `room-heating-plan`) starting at the full hour, from the house's state estimated from the last three days of measurements, the latest temperature forecast, the battery's state of charge, the latest solar headroom forecast's PV for the first 48 h and, past them, the PV computed as that forecast computes it. It SHALL keep the whole plan and serve its first 48 h: a plan lets the house cool in its last hours, since it does not see what follows them, and those hours are not shown. It SHALL write nothing to any device.
 
 #### Scenario: A plan in an ordinary hour (E16)
 - **WHEN** the hour's headroom forecast, a temperature forecast, a state of charge newer than 45 minutes and the room thermometers' readings are available
-- **THEN** within the hour a plan is made with 48 hourly steps, each with on or off, the shift, the planned leaving water, the predicted dining room value, the outdoor temperature and PV it was made on
+- **THEN** within the hour a plan is made with 60 hourly steps, of which the first 48 are served, each with on or off, the shift, the planned leaving water, the predicted dining room value, the outdoor temperature and PV it was made on
 
 #### Scenario: An input is missing (E2)
 - **WHEN** an input above is missing or older than the limit
@@ -20,7 +20,7 @@ Every hour, the shadow run SHALL make a 48 h plan for room heating (capability `
 
 ### Requirement: The regular operation on the same forecasts
 
-With each plan, the shadow run SHALL predict the regular operation from the same state and forecasts: the unit's heating curve and daily shift schedule, room heating always on. Both carry the expected cost over the 48 h, grid import and heat pump electricity (kWh), so that the saving can be read in € and in kWh (requirements 2.x: kWh until the switchover, € as well).
+With each plan, the shadow run SHALL predict the regular operation from the same state and forecasts: the unit's heating curve and daily shift schedule, room heating always on. Both carry the expected cost over the plan's 60 h, grid import and heat pump electricity (kWh), so that the saving can be read in € and in kWh (requirements 2.x: kWh until the switchover, € as well).
 
 #### Scenario: Saving shown (E16)
 - **WHEN** a plan is made
@@ -36,7 +36,7 @@ Every plan, and every hour without a plan with its reason, SHALL be stored with 
 
 ### Requirement: A view of the plan
 
-The dashboard SHALL have a view "Room heating plan" with three charts over the last 24 h and the next 48 h: the inputs, the leaving water with the plan's shift, and the rooms against the comfort edge. Each chart says which line is predicted and which measured (requirements 2.x).
+The dashboard SHALL have a view "Room heating plan" with three charts over the last 24 h and the next 48 h: the inputs, the leaving water with the plan's shift, and the rooms against the comfort edge. Each chart says which line is predicted and which measured (requirements 2.x). The view's summary line says that its figures cover all the hours the plan is made for.
 
 #### Scenario: What the charts hold (principal, 2026-12-10)
 - **WHEN** a plan is shown

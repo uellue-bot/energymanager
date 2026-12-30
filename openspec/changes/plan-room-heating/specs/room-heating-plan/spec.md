@@ -2,25 +2,25 @@
 
 ## Purpose
 
-Compute an advice-only 48 h plan for the house's room heating from a starting state and the forecasts as issued, price it with the cost terms agreed in requirements S3, and grade plans on recorded days against the heating as it actually ran.
+Compute an advice-only plan for the house's room heating, of 48 h or a longer length given to the planner, from a starting state and the forecasts as issued, price it with the cost terms agreed in requirements S3, and grade plans on recorded days against the heating as it actually ran.
 
 ## ADDED Requirements
 
-### Requirement: A plan covers 48 hours of room heating
+### Requirement: A plan covers 48 hours of room heating or the length it is made for
 
-Given a start time, the recorded state up to then and the forecasts issued before it, the planner SHALL return a plan for the next 48 h: for each hour, whether room heating is on and the leaving-water shift, together with the predicted room temperatures (both floors), leaving water, heat pump electricity, grid import, feed-in and battery state of charge. Hot water follows the unit's schedule and is not planned. Nothing is written to any device.
+Given a start time, the recorded state up to then and the forecasts issued before it, the planner SHALL return a plan for the next 48 h, or for a longer length the caller sets (the shadow run uses 60 h): for each hour, whether room heating is on and the leaving-water shift, together with the predicted room temperatures (both floors), leaving water, heat pump electricity, grid import, feed-in and battery state of charge. Hot water follows the unit's schedule and is not planned. Nothing is written to any device.
 
 #### Scenario: Plan from a recorded morning (E3)
 - **WHEN** the planner is started at 2026-12-04 06:00 local with the data recorded up to then and the forecasts issued before then
 - **THEN** it returns 48 hourly steps with heating on or off, a shift, and the predicted quantities listed above, and it makes no request to the unit or the inverter
 
 #### Scenario: Missing forecast (assumed)
-- **WHEN** no PV or temperature forecast issued before the start time covers part of the 48 h
+- **WHEN** no PV or temperature forecast issued before the start time covers part of the plan's hours
 - **THEN** the planner returns no plan and names the missing forecast, rather than planning on invented values
 
 ### Requirement: The plan's cost is broken down by term
 
-Every plan SHALL carry its expected cost over the 48 h in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost; and the stored heat cost, the heat the house loses between the plan's start and end priced at the import price over the heat pump's COP, so that switching off in the plan's last hours does not look free; and the battery's end cost (next requirement). Each term is reported on its own.
+Every plan SHALL carry its expected cost over the plan's hours in euros, as the sum of: grid import at the import price minus feed-in at the feed-in price; the comfort cost; the too-warm cost; the floor wear cost; and the stored heat cost, the heat the house loses between the plan's start and end priced at the import price over the heat pump's COP, so that switching off in the plan's last hours does not look free; and the battery's end cost (next requirement). Each term is reported on its own.
 
 #### Scenario: Terms add up (assumed)
 - **WHEN** a plan is returned

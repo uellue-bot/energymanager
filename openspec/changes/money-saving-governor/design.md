@@ -4,7 +4,7 @@
 
 See proposal.md for why. What exists:
 
-- The `shadow` service makes a plan at 20 past each hour for the hour that started, on the refitted house and unit model with the wide search, and stores it in `shadow.sqlite` (table `plan`, 48 hourly steps with `on` and `shift_k`). A plan takes 50–80 s on the host (2026-12-28).
+- The `shadow` service makes a plan at 20 past each hour for the hour that started, on the refitted house and unit model with the wide search, and stores it in `shadow.sqlite` (table `plan`, 60 hourly steps with `on` and `shift_k` since 2026-12-30, 48 before). A plan takes about 12 s on the host (2026-12-30; 50–80 s before the candidates were priced in one compiled function).
 - The `governor` service runs from the same image. Its loop reads the selector every minute; `writer.py` is the only code that calls a service of Home Assistant, checks the shift range, 25–37 °C and the write budget, confirms each write within 15 minutes, and stops on a failure. A stop is kept in the record across restarts until a new selection.
 - Home Assistant: `input_select.heat_pump_control` with three choices; selecting the money-saving governor runs "back to the unit" and notifies. The script "back to the unit" sets room heating on, the shift to 0 and selects the unit's own control.
 - The unit's own shift schedule has one step, shift 0 at 00:00. The shift entity takes −10 to +10 in steps of 1; the heating curve is 37 °C at −6 °C and 25 °C at +10 °C.
