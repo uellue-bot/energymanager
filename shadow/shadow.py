@@ -11,6 +11,7 @@ EM_SHADOW_DB (its own record), EM_SHADOW_PORT (default 8767, on 127.0.0.1). Serv
 """
 import datetime as dt
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -259,13 +260,14 @@ class Shadow:
                            restart_carry(d["heating_on"], xs, self.planner.window))
         return fc, state, d, y, xs
 
-    def make(self, ha, archive, collector, start, now):
-        """A plan for the 48 h from start, made at now, as the payload served and stored."""
+    def make(self, ha, archive, collector, start, now, previous=None):
+        """A plan for the 48 h from start, made at now, as the payload served and stored.
+        previous: the payload of the plan made before; the search starts from it."""
         fc, state, d, y, xs = self.prepare(ha, archive, collector, start, now)
         last_dining = np.flatnonzero(np.isfinite(y[:, 0]))
         plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
         regular_shift = np.array([unit.baseline_shift(h) for h in plan_hours])
-        pl = self.planner.make(fc, state, regular_shift)
+        pl = self.planner.make(fc, state, regular_shift, carried_on(previous, start, regular_shift))
         _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular_shift[None])
         obs = np.asarray(house.observe(self.p, xs[-1]))
         # with the refitted unit model both curves are the modelled water, else the targets
@@ -284,6 +286,42 @@ class Shadow:
         drive = self.planner.drive(fc, pl["on"], pl["shift"])
         _, _, _, tgt, _ = self.planner._run(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry), drive)
         return [float(v) if on else None for v, on in zip(unit.hourly(np.asarray(tgt)), pl["on"])]
+
+
+def carried_on(previous, start, regular_shift):
+    """The plan made before (its payload) as (on, shift) for the 48 h from start: its steps
+    from start on, then regular operation for the hours it did not reach. None without a
+    previous plan or when none of its hours are left. A stored shift that is not a whole
+    number was cut at the unit's limit (the plan gives the shift in effect): the next whole
+    one beyond it does the same on that plan's forecast, and the unit takes it. Also None
+    for a payload that cannot be used: it must not stop the plans after it."""
+    try:
+        by_hour = {s["start"]: (float(bool(s["on"])), float(s["shift_k"])) for s in previous["steps"]
+                   if s.get("on") is not None and s.get("shift_k") is not None}
+    except (TypeError, KeyError, ValueError, AttributeError):
+        if previous is not None:
+            print(f"the plan before {iso(start)} cannot be used, searching without it", flush=True)
+        return None
+    on, shift = np.ones(plan.HOURS), np.asarray(regular_shift, float).copy()
+    found = False
+    for h in range(plan.HOURS):
+        s = by_hour.get(iso(start + dt.timedelta(hours=h)))
+        if s and math.isfinite(s[1]):
+            found = True
+            on[h] = s[0]
+            shift[h] = math.copysign(math.ceil(abs(s[1]) - 1e-6), s[1])
+    return (on, shift) if found else None
+
+
+def previous_plan(conn, start):
+    """The payload of the newest plan stored for an hour before start, or None."""
+    row = conn.execute("SELECT payload FROM plan WHERE start < ? AND payload IS NOT NULL ORDER BY start DESC LIMIT 1",
+                       (iso(start),)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:  # a stored plan that cannot be read must not stop the plans after it
+        print(f"the plan before {iso(start)} cannot be read, searching without it", flush=True)
+        return None
 
 
 def r2(v):
@@ -536,7 +574,7 @@ def run_once(shadow, env, now):
         sources = []
         try:
             sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
-            result = shadow.make(*sources, start, now)
+            result = shadow.make(*sources, start, now, previous=previous_plan(conn, start))
             store(conn, start, now, result=result)
             s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
             print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over 48 h,"

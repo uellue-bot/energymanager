@@ -632,13 +632,13 @@ class TestChoose(unittest.TestCase):
         self.assertIn("2.0", why)
 
     def test_too_cool_window_shortened_and_fewest_days_first(self):
-        # the dining room drops 0.3 K per hour off and is back once on; the night edge is
-        # 18.7 °C (19.7 - 1), so 4 h pass and 5 h do not
+        # the dining room drops 0.4 K per hour off and is back once on; the night edge is
+        # 18.2 °C (19.2 - 1), so 4 h pass and 5 h do not
         def dining(on, shift):
             out, run = [], 0
             for o in on:
                 run = run + 1 if o < 0.5 else 0
-                out.append(20.0 - 0.3 * run)
+                out.append(20.0 - 0.4 * run)
             return np.array(out)
         sh = self.fake(8.0, dining)
         test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),

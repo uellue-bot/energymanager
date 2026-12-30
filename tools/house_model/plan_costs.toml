@@ -24,10 +24,12 @@ edge_c = 18.8
 # (principal, 2026-12-10: optimize through more freedom, not a lower working point).
 # Raised from 19.2 to 19.7 °C on 2026-12-29 (principal, item 233): at 19.0 °C on the
 # thermometer after a night with heating off the house was "pretty cold", and a plan that
-# holds 19.2 °C cools "too aggressively".
-shadow_edge_c = 19.7
+# holds 19.2 °C cools "too aggressively". Back to 19.2 °C on 2026-12-30 (principal): the
+# judgement came from the last hours of the plan's chart, where the dining room falls
+# because the plan does not see that it must come up again after its 48 h.
+shadow_edge_c = 19.2
 # At night the edge is lower; this widens the band, the too-warm threshold stays. 1 K since
-# 2026-12-29 (principal, item 234; 2 K before).
+# 2026-12-29 (principal, item 234; 2 K before), kept with the day edge back at 19.2 °C.
 night_start = "21:30"
 night_end = "05:30"
 night_offset_k = 1.0

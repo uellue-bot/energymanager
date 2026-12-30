@@ -90,6 +90,32 @@ class Plan(unittest.TestCase):
         _, none = plan.Planner(P, K, cfg).evaluate(forecast(), STATE, on, shift)
         self.assertEqual([d["cost"]["switching"] for d in none], [0.0, 0.0, 0.0])
 
+    def test_the_search_starts_from_the_previous_plan(self):  # principal, 2026-12-30
+        # a family that cannot change anything: the plan is the cheapest of its starting points
+        fixed = plan.Planner(P, K, CFG, shifts=[0.0], max_off_windows=0)
+        fc = forecast(outdoor=np.full(plan.HOURS, 12.0))
+        warm = plan.State(np.array([24.0, 21.5, 23.5, 21.0]), 0.5, 0.5)
+        on = np.ones(plan.HOURS)
+        on[:12] = 0
+        shift = np.zeros(plan.HOURS)
+        (heating, pausing), _ = fixed.evaluate(fc, warm, np.array([np.ones(plan.HOURS), on]), np.array([shift, shift]))
+        self.assertLess(pausing, heating)  # in a warm house in mild weather, a pause pays
+        self.assertEqual(fixed.make(fc, warm, shift)["on"].sum(), plan.HOURS)
+        kept = fixed.make(fc, warm, shift, previous=(on, shift))
+        self.assertEqual(list(kept["on"]), list(on))
+        self.assertAlmostEqual(kept["cost"]["total"], pausing, places=6)
+        # a previous plan that costs more is not kept
+        cold = plan.State(np.array([19.0, 18.0, 19.0, 17.5]), 0.5, 0.5)
+        (heating, pausing), _ = fixed.evaluate(forecast(), cold, np.array([np.ones(plan.HOURS), on]), np.array([shift, shift]))
+        self.assertLess(heating, pausing)
+        self.assertEqual(fixed.make(forecast(), cold, shift, previous=(on, shift))["on"].sum(), plan.HOURS)
+        # with the full search: never dearer than the previous plan carried on, and the
+        # previous plan's arrays are left as they were
+        before = on.copy()
+        searched = plan.Planner(P, K, CFG).make(fc, warm, shift, previous=(on, shift))
+        self.assertLessEqual(searched["cost"]["total"], pausing + 1e-6)
+        self.assertEqual(list(on), list(before))
+
     def test_battery_left_emptier_costs_its_import(self):  # principal, 2026-12-10
         planner = plan.Planner(P, K, CFG)
         price = CFG["energy"]["import_eur_per_kwh"]

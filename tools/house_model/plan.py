@@ -220,15 +220,21 @@ class Planner:
         holds more saves that, both through one direction's loss."""
         return (soc_start - soc_end) * headroom.BATTERY_KWH * headroom.ETA * self.cfg["energy"]["import_eur_per_kwh"]
 
-    def make(self, fc, state, baseline_shift):
-        """The cheapest plan of the family; baseline_shift: the unit's own hourly shifts."""
+    def make(self, fc, state, baseline_shift, previous=None):
+        """The cheapest plan of the family; baseline_shift: the unit's own hourly shifts.
+        previous: the plan made before, as (on, shift) for these 48 hours (shifts the unit
+        takes). The search then starts from it too, before the other starts, so the new plan
+        never costs more than the previous one carried on and is a different one only if
+        that is cheaper. Off windows are added to those the previous plan has."""
         fc.check()
         if not np.isfinite(state.soc):
             raise Missing(f"battery state of charge at {fc.start:%Y-%m-%d %H:%M} UTC")
+        starts = [(np.ones(HOURS), np.asarray(baseline_shift, float)), (np.ones(HOURS), np.zeros(HOURS))]
+        if previous is not None:
+            starts.insert(0, tuple(np.asarray(a, float) for a in previous))
         best_cost, best = math.inf, None
-        for shift0 in (np.asarray(baseline_shift, float), np.zeros(HOURS)):
-            on, shift = np.ones(HOURS), shift0.copy()
-            cost, on, shift = self._descend(fc, state, on, shift)
+        for on, shift in starts:
+            cost, on, shift = self._descend(fc, state, on.copy(), shift.copy())
             for _ in range(self.max_off_windows):
                 cand_on = [on]
                 for s in range(HOURS):

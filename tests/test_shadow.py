@@ -154,7 +154,7 @@ class Record(unittest.TestCase):
         gap = out["past"][24 - 5]  # the hour without a plan: nulls, a gap in the charts
         self.assertEqual(gap["start"], iso(START - dt.timedelta(hours=5)))
         self.assertTrue(all(gap[k] is None for k in shadow.STEP_KEYS if k != "edge_c"))
-        self.assertEqual(gap["edge_c"], 18.7)  # 02:00 local, night: the edge also where no plan was made
+        self.assertEqual(gap["edge_c"], 18.2)  # 02:00 local, night: the edge also where no plan was made
         self.assertTrue(all(s["shift_k"] == 0.0 for s in out["past"] if s is not gap))
 
     def test_no_plan_shown_as_current_when_stale(self):  # E2
@@ -167,7 +167,7 @@ class Record(unittest.TestCase):
         import tempfile
 
         class Failing:
-            def make(self, *args):
+            def make(self, *args, **kwargs):
                 raise RuntimeError("store busy")
 
         with tempfile.TemporaryDirectory() as d:
@@ -179,6 +179,63 @@ class Record(unittest.TestCase):
             self.assertTrue(shadow.run_once(Failing(), env, START.replace(minute=50)))
             self.assertIn("failed", conn.execute("SELECT missing FROM plan").fetchone()[0])
             conn.close()
+
+    def test_the_previous_plan_carried_on(self):  # principal, 2026-12-30
+        regular = np.full(plan.HOURS, 2.0)
+        prev = {"steps": [{"start": iso(START + dt.timedelta(hours=h)), "on": int(h >= 3), "shift_k": -1.0}
+                          for h in range(plan.HOURS)]}
+        prev["steps"][5]["shift_k"] = -1.37   # cut at the unit's lower limit: the next whole shift beyond
+        prev["steps"][6]["shift_k"] = 2.4
+        on, shift = shadow.carried_on(prev, START + dt.timedelta(hours=1), regular)
+        self.assertEqual(list(on[:3]), [0, 0, 1])           # its hours 1 to 3
+        self.assertEqual(list(shift[3:6]), [-1.0, -2.0, 3.0])
+        self.assertEqual((on[-1], shift[-1]), (1, 2.0))     # the hour it did not reach: regular operation
+        self.assertIsNone(shadow.carried_on(None, START, regular))
+        self.assertIsNone(shadow.carried_on({"missing": "x", "steps": []}, START, regular))
+        self.assertIsNone(shadow.carried_on(prev, START + dt.timedelta(hours=48), regular))  # no hour left
+        # a payload that cannot be used counts as none, so that the plans after it are made
+        for broken in ([1], {"steps": [{"on": 1, "shift_k": 0.0}]}, {"steps": [{"start": "x", "on": 1, "shift_k": "a"}]},
+                       {"steps": 5}):
+            self.assertIsNone(shadow.carried_on(broken, START, regular))
+        prev["steps"][8]["shift_k"] = None  # an hour without a value: regular operation
+        self.assertEqual(shadow.carried_on(prev, START, regular)[1][8], 2.0)
+        self.conn.execute("INSERT INTO plan VALUES (?, ?, NULL, '{')", (iso(START), iso(NOW)))
+        self.assertIsNone(shadow.previous_plan(self.conn, START + dt.timedelta(hours=1)))
+
+    def test_a_stored_plan_carried_on_is_the_same_plan(self):
+        # shifts cut at the unit's lower limit (mild weather): stored as the shift in effect,
+        # carried on they give the same targets
+        outdoor = np.full(plan.HOURS, 9.0)
+        chosen = np.r_[np.full(24, -10.0), np.full(24, 3.0)]
+        limits = shadow.config()["limits"]
+        effective = np.asarray(unit.target(outdoor, chosen, limits)) - np.asarray(unit.curve(outdoor))
+        self.assertNotEqual(effective[0], round(effective[0]))
+        prev = {"steps": [{"start": iso(START + dt.timedelta(hours=h)), "on": 1, "shift_k": shadow.r2(effective[h])}
+                          for h in range(plan.HOURS)]}
+        _, shift = shadow.carried_on(prev, START, np.zeros(plan.HOURS))
+        self.assertTrue((shift == np.round(shift)).all())
+        np.testing.assert_allclose(unit.target(outdoor, shift, limits), unit.target(outdoor, chosen, limits), atol=0.006)
+
+    def test_the_plan_before_is_passed_on(self):
+        import tempfile
+
+        class Seen:
+            def make(self, *args, previous=None):
+                self.previous = previous
+                raise plan.Missing("stop here")
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            sqlite3.connect(env["EM_HA_DB"]).close()  # the stores must exist to be opened read-only
+            conn = shadow.connect(env["EM_SHADOW_DB"])
+            shadow.store(conn, START - dt.timedelta(hours=3), NOW, result={"start": "older"})
+            shadow.store(conn, START - dt.timedelta(hours=2), NOW, result={"start": "newest"})
+            shadow.store(conn, START - dt.timedelta(hours=1), NOW, missing="no forecast")  # an hour without a plan
+            conn.close()
+            seen = Seen()
+            self.assertTrue(shadow.run_once(seen, env, START.replace(minute=20)))
+            self.assertEqual(seen.previous, {"start": "newest"})
 
     def test_missing_reason_served(self):
         shadow.store(self.conn, START, NOW, missing="state of charge: none since x")
@@ -192,7 +249,7 @@ class Figures(unittest.TestCase):
     def test_edge_on_the_thermometers_scale(self):  # principal, 2026-12-10
         s = shadow.Shadow()
         self.assertEqual(s.cfg["comfort"]["edge_c"], s.cfg["comfort"]["shadow_edge_c"])
-        self.assertEqual(s.cfg["comfort"]["edge_c"], 19.7)  # principal, 2026-12-29
+        self.assertEqual(s.cfg["comfort"]["edge_c"], 19.2)  # principal, 2026-12-30
 
     def test_the_served_plan_uses_the_refitted_model_and_the_governor_does_not(self):  # principal, 2026-12-28
         import unit_model
