@@ -1,11 +1,12 @@
-"""The shadow run: every hour a 48 h plan for room heating from the live state of the house,
-kept and served for the dashboard (change shadow-room-heating-plan). Advice only: it reads
-Home Assistant's recorder, the forecast archive and the collector's store, all read-only, and
+"""The shadow run: every hour a plan for room heating from the live state of the house (made
+for SERVED_PLAN_HOURS, of which the first 48 are served), kept and served for the dashboard
+(change shadow-room-heating-plan). Advice only: it reads Home Assistant's recorder, the forecast archive and the collector's store, all read-only, and
 writes nothing to any device.
 
     python3 shadow.py
 
 Environment: EM_HA_DB, EM_ARCHIVE_DB, EM_COLLECTOR_DB, EM_UNIT_FIGURES, EM_GOVERNOR_DB (read),
+EM_KWP (the PV's peak power, for the PV forecast of the plan's hours past 48),
 EM_SHADOW_DB (its own record), EM_SHADOW_PORT (default 8767, on 127.0.0.1). Serves GET
 /room-heating-plan and /heat-pump-efficiency, both with the research governor's test days.
 """
@@ -53,6 +54,10 @@ MAX_REPORT_AGE = {"sensor.dining_room_temperature": ("dining room thermometer", 
                   "sensor.rct_power_storage_consumer_power_p1": ("phase power", dt.timedelta(minutes=30)),
                   "sensor.altherma_climatecontrol_austrittswasser_temperatur": ("leaving water", dt.timedelta(hours=6))}
 PAST_HOURS = 24
+# The served plan is made for 60 h and shown for 48 (principal, 2026-12-30): a plan lets the
+# house cool in its last hours, since it does not see that the house must come up again after
+# them; with 12 h more, those hours are not among the 48 shown.
+SERVED_PLAN_HOURS = 60
 RETRY = dt.timedelta(minutes=5)   # after a failure other than a missing input
 STORE_FAILURE_MIN = 50            # from then on such a failure is stored as the hour's reason
 CURRENT_FOR = dt.timedelta(hours=1, minutes=30)  # a plan is served as current until its start + this
@@ -111,10 +116,12 @@ def outdoor_hourly(archive, t0, t1):
     return temps
 
 
-def forecast(archive, collector, start, now):
-    """Outdoor temperature (°C) and PV (kWh) for the 48 hours from start, as issued before now
+def forecast(archive, collector, start, now, hours=plan.HOURS, kwp=None):
+    """Outdoor temperature (°C) and PV (kWh) for the hours from start, as issued before now
     (the headroom forecast made in the hour of start: an earlier one does not cover all 48 h),
-    and the state of charge at start. Raises plan.Missing with the reason."""
+    and the state of charge at start. Hours past the headroom forecast's 48 h take their PV
+    from the source it is made of (headroom.hourly_pv; needs the PV's peak power kwp).
+    Raises plan.Missing with the reason."""
     row = archive.execute("SELECT fetched_at, body FROM fetch WHERE service = 'open-meteo' AND http_status = 200"
                           " AND fetched_at < ? ORDER BY fetched_at DESC LIMIT 1", (iso(now),)).fetchone()
     if row is None or now - utc(row[0]) > MAX_AGE["temperature forecast"]:
@@ -134,7 +141,16 @@ def forecast(archive, collector, start, now):
                             (iso(start), iso(start - MAX_AGE["state of charge"]))).fetchone()
     if soc is None:
         raise plan.Missing(f"state of charge: none between {iso(start - MAX_AGE['state of charge'])} and {iso(start)}")
-    hours = [start + dt.timedelta(hours=h) for h in range(plan.HOURS)]
+    hours = [start + dt.timedelta(hours=h) for h in range(hours)]
+    if kwp is not None and any(h not in quarters for h in hours):
+        try:
+            later = plan.headroom.hourly_pv(archive, collector, now, kwp)
+        except plan.headroom.Missing as why:
+            raise plan.Missing(f"PV forecast past the headroom forecast: {why}")
+        last = max(later, default=start)
+        for h in hours:
+            if h not in quarters and (h in later or h < last):  # a night hour the forecast omits: 0
+                pv[h], quarters[h] = later.get(h, 0.0) / 1000, 4
     outdoor = np.array([temps.get(h, np.nan) for h in hours])
     pv_kwh = np.array([pv[h] if quarters.get(h) == 4 else np.nan for h in hours])  # a partial hour is missing
     return outdoor, pv_kwh, float(soc[0])
@@ -219,19 +235,21 @@ def config(cfg=None):
 
 
 class Shadow:
-    def __init__(self, cfg=None, figures=house.FIT_FIGURES, refit_figures=None):
+    def __init__(self, cfg=None, figures=house.FIT_FIGURES, refit_figures=None, hours=plan.HOURS, kwp=None):
         """By default the house model and unit.py with house_fit.toml, as the research governor
         uses them. With refit_figures (unit_model.FIGURES): the refitted house, unit_model.py
-        and the wide plan family, as the served shadow plan uses them."""
+        and the wide plan family, as the served shadow plan uses them. hours: the length of
+        the plans; beyond 48 h they need kwp, the PV's peak power (forecast())."""
         self.cfg = config(cfg)
+        self.hours, self.kwp = hours, kwp
         self.u = None
         if refit_figures is None:
             self.p, self.k, self.wind = house.load_figures(figures)
-            self.planner = plan.Planner(self.p, self.k, self.cfg)
+            self.planner = plan.Planner(self.p, self.k, self.cfg, hours=hours)
         else:
             self.p, self.u, self.wind = unit_model.load(refit_figures)
             u = self.k = self.u
-            self.planner = plan.Planner(self.p, u, self.cfg, simulate=unit_model.simulate, **plan.WIDE,
+            self.planner = plan.Planner(self.p, u, self.cfg, simulate=unit_model.simulate, **plan.WIDE, hours=hours,
                                         stored_heat_cop=lambda t: float(unit_model.cop(u, 30.0, t, u["q_min"])))
 
     def measured_heat(self, d):
@@ -242,36 +260,36 @@ class Shadow:
                                                    d["heating_on"]))
 
     def prepare(self, ha, archive, collector, start, now):
-        """The forecast and the house's estimated state for a plan of the 48 h from start, made
+        """The forecast and the house's estimated state for a plan of the hours from start, made
         at now; also the recorded inputs, the thermometers' readings and the estimated states
         (the research governor uses the same). Raises plan.Missing."""
-        outdoor, pv_kwh, soc = forecast(archive, collector, start, now)
+        outdoor, pv_kwh, soc = forecast(archive, collector, start, now, self.hours, self.kwp)
         check_reports(ha, start)
         d, y = record(ha, archive, start, self.wind)
         first = y.shape[0] - ESTIMATE_DAYS * 24 * unit.PER_HOUR
         xs = estimate(self.p, d, y, first, self.measured_heat(d))
         local_hour = np.array([dt.datetime.fromtimestamp(x, TZ).hour for x in d["t"]])
-        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
+        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(self.hours)]
         end = d["t"].size
         other = np.clip(d["total_load"] - d["space_heating"], 0, None)
         fc = plan.Forecast(start, outdoor, pv_kwh, plan.hour_profile(d["household"], local_hour, end, plan_hours),
-                           plan.hour_profile(other, local_hour, end, plan_hours), np.full(plan.HOURS, self.wind))
+                           plan.hour_profile(other, local_hour, end, plan_hours), np.full(self.hours, self.wind))
         state = plan.State(xs[-1], plan.wear_history(d, end, self.cfg), soc,
                            restart_carry(d["heating_on"], xs, self.planner.window))
         return fc, state, d, y, xs
 
     def make(self, ha, archive, collector, start, now, previous=None):
-        """A plan for the 48 h from start, made at now, as the payload served and stored.
+        """A plan for the hours from start, made at now, as the payload stored.
         previous: the payload of the plan made before; the search starts from it."""
         fc, state, d, y, xs = self.prepare(ha, archive, collector, start, now)
         last_dining = np.flatnonzero(np.isfinite(y[:, 0]))
-        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(plan.HOURS)]
+        plan_hours = [(start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(self.hours)]
         regular_shift = np.array([unit.baseline_shift(h) for h in plan_hours])
         pl = self.planner.make(fc, state, regular_shift, carried_on(previous, start, regular_shift))
-        _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, plan.HOURS)), regular_shift[None])
+        _, (reg,) = self.planner.evaluate(fc, state, np.ones((1, self.hours)), regular_shift[None])
         obs = np.asarray(house.observe(self.p, xs[-1]))
         # with the refitted unit model both curves are the modelled water, else the targets
-        regular_lw = (self.target_hourly(fc, state, {"on": np.ones(plan.HOURS), "shift": regular_shift})
+        regular_lw = (self.target_hourly(fc, state, {"on": np.ones(self.hours), "shift": regular_shift})
                       if self.u else None)
         return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
                        {"floor_c": float(house.floor_temperature(xs[-1])),  # for the governor's limit at the write
@@ -289,7 +307,8 @@ class Shadow:
 
 
 def carried_on(previous, start, regular_shift):
-    """The plan made before (its payload) as (on, shift) for the 48 h from start: its steps
+    """The plan made before (its payload) as (on, shift) for the hours from start (as many as
+    regular_shift has): its steps
     from start on, then regular operation for the hours it did not reach. None without a
     previous plan or when none of its hours are left. A stored shift that is not a whole
     number was cut at the unit's limit (the plan gives the shift in effect): the next whole
@@ -302,9 +321,10 @@ def carried_on(previous, start, regular_shift):
         if previous is not None:
             print(f"the plan before {iso(start)} cannot be used, searching without it", flush=True)
         return None
-    on, shift = np.ones(plan.HOURS), np.asarray(regular_shift, float).copy()
+    shift = np.asarray(regular_shift, float).copy()
+    on = np.ones(shift.size)
     found = False
-    for h in range(plan.HOURS):
+    for h in range(shift.size):
         s = by_hour.get(iso(start + dt.timedelta(hours=h)))
         if s and math.isfinite(s[1]):
             found = True
@@ -334,11 +354,12 @@ STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_
 
 def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0,
             regular_lw=None):
-    """The served and stored plan: 48 hourly steps, the cost of plan and regular operation."""
+    """The stored plan: its hourly steps, and the cost of plan and regular operation over all
+    of them (hours says how many; served() shows the first 48)."""
     if regular_lw is None:
         regular_lw = np.asarray(unit.target(fc.outdoor, regular_shift, cfg["limits"]))
-    steps = []
-    for h in range(plan.HOURS):
+    steps, hours = [], len(pl["on"])
+    for h in range(hours):
         hour = start + dt.timedelta(hours=h)
         steps.append({"start": iso(hour), "outdoor_c": r2(fc.outdoor[h]), "pv_kw": r2(fc.pv_kw[h]),
                       "on": int(pl["on"][h]), "shift_k": r2(pl["shift"][h]), "regular_shift_k": r2(regular_shift[h]),
@@ -351,8 +372,8 @@ def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_no
                        "import_kwh": r2(r["import_kwh"].sum()), "feed_in_kwh": r2(r["feed_in_kwh"].sum()),
                        "hp_kwh": r2(r["hp_kwh"].sum()), "below_edge_h": int(r["below_edge_h"]),
                        "above_warm_h": int(r["above_warm_h"])}
-    return {"start": iso(start), "made_at": iso(now), "steps": steps,
-            "plan": total(pl) | {"restarts": unit.restarts(np.r_[on_before, pl["on"]]), "off_h": int(plan.HOURS - pl["on"].sum())},
+    return {"start": iso(start), "made_at": iso(now), "hours": hours, "steps": steps,
+            "plan": total(pl) | {"restarts": unit.restarts(np.r_[on_before, pl["on"]]), "off_h": int(hours - pl["on"].sum())},
             "regular": total(reg), "estimate": {k: r2(v) for k, v in estimate_now.items()}}
 
 
@@ -380,6 +401,9 @@ def served(conn, now):
     if now - utc(start) > CURRENT_FOR:
         return {"missing": f"no plan since {start}", "steps": [], "past": []}
     out = json.loads(body) if body else {"start": start, "made_at": made_at, "missing": missing, "steps": []}
+    # a plan may be made for more hours, so that it sees what follows the 48 shown; its last
+    # hours do not see what follows them
+    out["steps"] = out["steps"][:plan.HOURS]
     rows = dict(conn.execute("SELECT start, payload FROM plan WHERE start >= ? AND start <= ?",
                              (iso(utc(start) - dt.timedelta(hours=PAST_HOURS)), start)))
     past, cfg = [], config()
@@ -577,7 +601,7 @@ def run_once(shadow, env, now):
             result = shadow.make(*sources, start, now, previous=previous_plan(conn, start))
             store(conn, start, now, result=result)
             s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
-            print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over 48 h,"
+            print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over {result.get('hours', plan.HOURS)} h,"
                   f" regular {result['regular']['cost_eur']['total']:.2f} € ({s:+.2f}), {time.monotonic() - t:.0f} s",
                   flush=True)
         except plan.Missing as why:
@@ -661,7 +685,7 @@ def main():
                                               unit_settings=env.get("EM_UNIT_SETTINGS")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"shadow: serving http://127.0.0.1:{env['EM_SHADOW_PORT']}/room-heating-plan", flush=True)
-    shadow = Shadow(refit_figures=unit_model.FIGURES)
+    shadow = Shadow(refit_figures=unit_model.FIGURES, hours=SERVED_PLAN_HOURS, kwp=float(env["EM_KWP"]))
     efficiency_figures = Shadow()  # the efficiency view's estimate stays on house_fit.toml and unit.py's K
     while True:
         now = dt.datetime.now(UTC)

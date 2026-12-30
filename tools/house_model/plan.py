@@ -61,13 +61,13 @@ class Forecast:
     other_load_kw: np.ndarray  # all electricity other than room heating (the battery sees it)
     wind: np.ndarray         # m/s
 
-    def check(self):
+    def check(self, hours=HOURS):
         for name in ("outdoor", "pv_kw", "gains_kw", "other_load_kw", "wind"):
             a = getattr(self, name)
-            bad = [k for k in range(HOURS) if k >= a.size or not np.isfinite(a[k])]
+            bad = [k for k in range(hours) if k >= a.size or not np.isfinite(a[k])]
             if bad:
                 first = self.start + dt.timedelta(hours=bad[0])
-                raise Missing(f"{name}: {len(bad)} of {HOURS} hours missing, the first {first:%Y-%m-%d %H:%M} UTC")
+                raise Missing(f"{name}: {len(bad)} of {hours} hours missing, the first {first:%Y-%m-%d %H:%M} UTC")
 
 
 @dataclass
@@ -126,8 +126,9 @@ def heat_content(p, x):
 class Planner:
     def __init__(self, p, k, cfg, simulate=unit.simulate, stored_heat_cop=None, shifts=SHIFTS,
                  blocks=(BLOCK_H,), max_off_windows=MAX_OFF_WINDOWS, off_lengths=OFF_LENGTHS,
-                 effective_shift=False):
-        """k: unit.py's K, or the parameters of another unit model whose simulate() takes the
+                 effective_shift=False, hours=HOURS):
+        """hours: the length of the plans; forecasts and candidates cover that many hours.
+        k: unit.py's K, or the parameters of another unit model whose simulate() takes the
         same arguments (unit_model.simulate); stored_heat_cop(outdoor) values the stored heat,
         by default with house.cop at 30 °C leaving water. The plan family: the shifts tried,
         the block lengths the shift is chosen in (hours, one pass of sweeps each, in the order
@@ -137,7 +138,7 @@ class Planner:
         self.p, self.k, self.cfg = p, k, cfg
         self.shifts, self.blocks = np.asarray(shifts, float), tuple(blocks)
         self.max_off_windows, self.off_lengths = max_off_windows, off_lengths
-        self.effective_shift = effective_shift
+        self.effective_shift, self.hours = effective_shift, hours
         self.stored_heat_cop = stored_heat_cop or (lambda outdoor: float(house.cop(p["ETA"], 30.0, outdoor)))
         lim = cfg["limits"]
         self.rise, self.window = lim["restart_rise_max_k"], lim["restart_window_h"]
@@ -192,18 +193,19 @@ class Planner:
         target = unit.target(rep(fc.outdoor)[None] if np.ndim(shift) > 1 else rep(fc.outdoor),
                              rep(shift), self.cfg["limits"])
         return {"outdoor": rep(fc.outdoor), "pv": rep(fc.pv_kw), "household": rep(fc.gains_kw),
-                "wind": rep(fc.wind), "on": rep(on), "tank": rep(np.zeros(HOURS)) if tank is None else tank,
+                "wind": rep(fc.wind), "on": rep(on), "tank": rep(np.zeros(self.hours)) if tank is None else tank,
                 "target": target}
 
     def _compiled(self, priced, fc, state):
         """A function (on, shift) -> the result of a compiled pricing for candidates (arrays of
         shape (n, hours)); what does not change between a plan's candidates is converted once."""
-        hours = [(fc.start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(HOURS)]
+        n = self.hours
+        hours = [(fc.start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(n)]
         fixed = (jnp.asarray(state.x, dtype=float), tuple(jnp.asarray(c, dtype=float) for c in state.carry),
                  jnp.asarray(state.soc, dtype=float), jnp.asarray(state.wear, dtype=float),
-                 jnp.asarray(self.stored_heat_cop(float(np.mean(fc.outdoor[-24:]))), dtype=float),
+                 jnp.asarray(self.stored_heat_cop(float(np.mean(fc.outdoor[n - 24:n]))), dtype=float),
                  jnp.asarray([costs.edge(h, self.cfg) for h in hours]),
-                 {name: jnp.asarray(getattr(fc, name)[:HOURS], dtype=float)
+                 {name: jnp.asarray(getattr(fc, name)[:n], dtype=float)
                   for name in ("outdoor", "pv_kw", "gains_kw", "other_load_kw", "wind")})
 
         def run(on, shift):
@@ -250,14 +252,15 @@ class Planner:
 
     def make(self, fc, state, baseline_shift, previous=None):
         """The cheapest plan of the family; baseline_shift: the unit's own hourly shifts.
-        previous: the plan made before, as (on, shift) for these 48 hours (shifts the unit
+        previous: the plan made before, as (on, shift) for these hours (shifts the unit
         takes). The search then starts from it too, before the other starts, so the new plan
         never costs more than the previous one carried on and is a different one only if
         that is cheaper. Off windows are added to those the previous plan has."""
-        fc.check()
+        hours = self.hours
+        fc.check(hours)
         if not np.isfinite(state.soc):
             raise Missing(f"battery state of charge at {fc.start:%Y-%m-%d %H:%M} UTC")
-        starts = [(np.ones(HOURS), np.asarray(baseline_shift, float)), (np.ones(HOURS), np.zeros(HOURS))]
+        starts = [(np.ones(hours), np.asarray(baseline_shift, float)), (np.ones(hours), np.zeros(hours))]
         if previous is not None:
             starts.insert(0, tuple(np.asarray(a, float) for a in previous))
         terms = self.pricing(fc, state)
@@ -267,9 +270,9 @@ class Planner:
             cost, on, shift = self._descend(totals_of, on.copy(), shift.copy())
             for _ in range(self.max_off_windows):
                 cand_on = [on]
-                for s in range(HOURS):
+                for s in range(hours):
                     for n in self.off_lengths:
-                        if s + n <= HOURS and on[s:s + n].all():
+                        if s + n <= hours and on[s:s + n].all():
                             c = on.copy()
                             c[s:s + n] = 0
                             cand_on.append(c)
@@ -295,7 +298,7 @@ class Planner:
         for block in self.blocks:
             for _ in range(SWEEPS):
                 improved = False
-                for b in range(0, HOURS, block):
+                for b in range(0, self.hours, block):
                     if not on[b:b + block].any():
                         continue  # the shift does nothing while room heating is off
                     cand = np.repeat(shift[None], shifts.size, 0)

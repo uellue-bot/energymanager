@@ -79,6 +79,27 @@ class Inputs(unittest.TestCase):
         self.assertAlmostEqual(pv[0], 0.4)
         self.assertEqual(soc, 0.4)
 
+    def test_a_longer_plan_takes_its_last_hours_of_pv_from_the_headrooms_source(self):  # principal, 2026-12-30
+        from unittest import mock
+        later = {START + dt.timedelta(hours=h): 250.0 for h in (47, 50, 51)}   # Wh; 47 is covered already
+        later[START + dt.timedelta(hours=59)] = 0.0
+        with mock.patch.object(plan.headroom, "hourly_pv", return_value=later) as source:
+            outdoor, pv, _ = shadow.forecast(archive(), collector(), START, NOW, hours=60, kwp=9.0)
+        self.assertEqual(source.call_args.args[2:], (NOW, 9.0))
+        self.assertEqual((outdoor.size, pv.size), (60, 60))
+        self.assertAlmostEqual(pv[47], 0.4)   # the headroom forecast's own value
+        self.assertEqual(list(pv[48:53]), [0.0, 0.0, 0.25, 0.25, 0.0])  # an hour the source omits: night
+        self.assertFalse(np.isnan(pv).any())
+        with mock.patch.object(plan.headroom, "hourly_pv", return_value={START + dt.timedelta(hours=50): 250.0}):
+            _, pv, _ = shadow.forecast(archive(), collector(), START, NOW, hours=60, kwp=9.0)
+        self.assertEqual(pv[50], 0.25)
+        self.assertTrue(np.isnan(pv[51:]).all())   # past the source's last hour: missing, no plan
+        with mock.patch.object(plan.headroom, "hourly_pv", side_effect=plan.headroom.Missing("no PV forecast")):
+            with self.assertRaisesRegex(plan.Missing, "no PV forecast"):
+                shadow.forecast(archive(), collector(), START, NOW, hours=60, kwp=9.0)
+        _, pv, _ = shadow.forecast(archive(), collector(), START, NOW, hours=60)   # without the peak power
+        self.assertTrue(np.isnan(pv[48:]).all())
+
     def test_partial_pv_hour_is_missing(self):
         _, pv, _ = shadow.forecast(archive(quarters=3), collector(), START, NOW)
         self.assertTrue(np.isnan(pv[10]))
@@ -290,6 +311,41 @@ class Figures(unittest.TestCase):
         for st in steps[first:first + 2]:
             if st["on"]:
                 self.assertLess(st["leaving_water_c"], 20.0 + 10.0 + 0.1)
+
+    def test_a_plan_made_for_60_hours_is_stored_whole_and_shown_for_48(self):  # principal, 2026-12-30
+        import tempfile
+        import unit_model
+        s = shadow.Shadow(refit_figures=unit_model.FIGURES, hours=60)
+        self.assertEqual((s.planner.hours, shadow.Shadow().planner.hours), (60, plan.HOURS))
+        hour = (np.arange(60) + 6) % 24
+        fc = plan.Forecast(START, 5.0 + 3.0 * np.sin((hour - 9) / 24 * 2 * np.pi), np.where(abs(hour - 12) < 3, 2.0, 0.0),
+                           np.full(60, 0.3), np.full(60, 0.4), np.full(60, s.wind))
+        state = plan.State(np.array([21.0, 20.0, 21.0, 19.5]), 0.5, 0.5)
+        regular = np.zeros(60)
+        pl = s.planner.make(fc, state, regular)
+        self.assertEqual((len(pl["on"]), len(pl["dining"])), (60, 60))
+        _, (reg,) = s.planner.evaluate(fc, state, np.ones((1, 60)), regular[None])
+        self.assertLessEqual(pl["cost"]["total"], reg["cost"]["total"] + 1e-9)
+        out = shadow.payload(START, NOW, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {})
+        self.assertEqual((out["hours"], len(out["steps"])), (60, 60))
+        self.assertEqual(out["plan"]["off_h"], int(60 - pl["on"].sum()))
+        # the next plan starts from all the hours of this one that are left
+        on, shift = shadow.carried_on(out, START + dt.timedelta(hours=1), np.full(60, 7.0))
+        self.assertEqual(list(on[:59]), [st["on"] for st in out["steps"][1:]])
+        self.assertEqual(shift[59], 7.0)
+        # a stored plan of 48 h (from before the longer plan): regular operation for the rest
+        old = {"steps": out["steps"][:48]}
+        on, shift = shadow.carried_on(old, START + dt.timedelta(hours=1), np.full(60, 7.0))
+        self.assertEqual((on.size, list(on[47:]), list(shift[47:])), (60, [1.0] * 13, [7.0] * 13))
+        with tempfile.TemporaryDirectory() as d:
+            conn = shadow.connect(f"{d}/shadow.sqlite")
+            shadow.store(conn, START, NOW, result=out)
+            served = shadow.served(conn, NOW)
+            conn.close()
+        self.assertEqual((served["hours"], len(served["steps"])), (60, plan.HOURS))
+        self.assertEqual(served["steps"][-1]["start"], iso(START + dt.timedelta(hours=47)))
+        with self.assertRaisesRegex(plan.Missing, "12 of 60 hours missing"):   # a forecast of 48 h does not do
+            s.planner.make(plan.Forecast(START, *(np.zeros(48) for _ in range(5))), state, regular)
 
     def test_the_efficiency_view_runs_on_the_old_figures(self):
         s = shadow.Shadow()

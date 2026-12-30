@@ -74,6 +74,7 @@ services:
       EM_ARCHIVE_DB: /forecasts/forecasts.sqlite
       EM_COLLECTOR_DB: /collector/collector.sqlite
       EM_SHADOW_DB: /data/shadow.sqlite
+      EM_KWP: ${EM_KWP:?set in .env}  # the PV forecast for the plan's hours past the headroom forecast
       EM_UNIT_FIGURES: /unit/unit-panel-figures.csv
       EM_GOVERNOR_DB: /governor/governor.sqlite
       EM_UNIT_SETTINGS: /unit-settings-changes.tsv

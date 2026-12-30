@@ -1,7 +1,8 @@
 # The room-heating plan in shadow (requirements S3, example E16; change
 # shadow-room-heating-plan): advice only, nothing is switched. State = the plan's
-# expected saving over 48 h against the regular operation, in €; the 48 hourly steps
-# in `steps`, the first hour of each plan of the last 24 h in `past`, totals in `plan`
+# expected saving against the regular operation, in €, over the hours the plan is made
+# for (`hours`); the first 48 hourly steps in `steps`, the first hour of each plan of
+# the last 24 h in `past`, totals in `plan`
 # and `regular`; without a plan, the reason in `missing`. Not recorded (see
 # recorder.yaml): the shadow service keeps its own record.
 rest:
@@ -17,6 +18,7 @@ rest:
         json_attributes:
           - start
           - made_at
+          - hours
           - missing
           - steps
           - past
