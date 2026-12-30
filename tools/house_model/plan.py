@@ -176,8 +176,14 @@ class Planner:
         on = on[:n]
         hours = [(fc.start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(HOURS)]
         out = []
+        per_restart = self.cfg.get("switching", {}).get("eur_per_restart", 0.0)
         for c in range(on.shape[0]):
-            out.append(self.price(hours, xs[c], q[c], e[c], tgt[c], fc, state))
+            o = self.price(hours, xs[c], q[c], e[c], tgt[c], fc, state)
+            # each start of room heating in the plan, the first one counted against the state
+            # before the plan (plan_costs.toml, [switching])
+            o["cost"]["switching"] = per_restart * unit.restarts(np.r_[float(state.carry[0]), on[c]])
+            o["cost"]["total"] += o["cost"]["switching"]
+            out.append(o)
         return np.array([o["cost"]["total"] for o in out]), out
 
     def price(self, hours, xs, q, e, tgt, fc, state, recorded_e=None):

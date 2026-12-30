@@ -61,10 +61,34 @@ class Plan(unittest.TestCase):
         self.assertEqual(len(pl["on"]), plan.HOURS)
         self.assertEqual(len(pl["dining"]), plan.HOURS)
         terms = {k: v for k, v in pl["cost"].items() if k != "total"}
-        self.assertEqual(set(terms), {"energy", "comfort", "too_warm", "floor_wear", "stored_heat", "battery_end"})
+        self.assertEqual(set(terms), {"energy", "comfort", "too_warm", "floor_wear", "stored_heat", "battery_end",
+                                      "switching"})
         self.assertAlmostEqual(sum(terms.values()), pl["cost"]["total"])
         lw = pl["leaving_water"][np.isfinite(pl["leaving_water"])]
         self.assertTrue((lw >= 25.0 - 1e-9).all() and (lw <= 37.0 + 1e-9).all())
+
+    def test_each_start_of_room_heating_costs(self):  # principal, 2026-12-30
+        cfg = costs.load()
+        cfg["switching"] = {"eur_per_restart": 0.5}
+        planner = plan.Planner(P, K, cfg)
+        on = np.ones((3, plan.HOURS))
+        on[1, 5:8] = 0                    # one pause: one start
+        on[2, 0:2] = on[2, 10:12] = 0     # two pauses: two starts
+        shift = np.zeros((3, plan.HOURS))
+        _, was_on = planner.evaluate(forecast(), STATE, on, shift)
+        self.assertEqual([d["cost"]["switching"] for d in was_on], [0.0, 0.5, 1.0])
+        # room heating off before the plan: heating in its first hour is a start too
+        off = plan.State(STATE.x, STATE.wear, STATE.soc, (0.0, 0.0, 1e9))
+        _, was_off = planner.evaluate(forecast(), off, on, shift)
+        self.assertEqual([d["cost"]["switching"] for d in was_off], [0.5, 1.0, 1.0])
+        for d in was_on + was_off:
+            self.assertAlmostEqual(sum(v for k, v in d["cost"].items() if k != "total"), d["cost"]["total"])
+        # the wide family fills its batches up (3 candidates to 4): the same three results
+        _, wide = plan.Planner(P, K, cfg, **plan.WIDE).evaluate(forecast(), STATE, on, shift)
+        self.assertEqual([d["cost"]["switching"] for d in wide], [0.0, 0.5, 1.0])
+        del cfg["switching"]              # figures from before the term: no cost
+        _, none = plan.Planner(P, K, cfg).evaluate(forecast(), STATE, on, shift)
+        self.assertEqual([d["cost"]["switching"] for d in none], [0.0, 0.0, 0.0])
 
     def test_battery_left_emptier_costs_its_import(self):  # principal, 2026-12-10
         planner = plan.Planner(P, K, CFG)

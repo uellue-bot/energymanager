@@ -43,6 +43,15 @@ threshold_c = 21.0
 anchor_c = 23.0
 anchor_eur_per_day = 5.0
 
+[switching]
+# A cost for each start of room heating in a plan (principal, 2026-12-30): the unit pre-heats
+# components after being off for a while, and the on/off switch should not be used hourly;
+# two to three heating intervals a day are fine. Without it, plans made an hour apart flipped
+# between "heat now, pause later" and "pause now, heat later" at almost the same cost
+# (dry run of 2026-12-29: room heating switched every hour of an afternoon). A valuation,
+# not measured: the fitted loss of a compressor stop is 0.03 kWh, about 0.01 €.
+eur_per_restart = 0.05
+
 [floor_wear]
 # Parquet dries and shrinks over days when the leaving water is high, which happens only on
 # cold, dry days (gaps in January, no delamination so far). Normal wear: about 15 000 € over
