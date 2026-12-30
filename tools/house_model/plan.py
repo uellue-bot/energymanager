@@ -4,7 +4,9 @@ here talks to a device.
 
 Used by replay.py; the building blocks:
 - Forecast: the 48 hourly inputs a plan is made on; Missing when one is absent.
-- evaluate(): simulate candidate plans with unit and house model, battery and costs.
+- evaluate(): simulate candidate plans with unit and house model, battery and costs, in one
+  compiled function. The cost terms (costs.py) and the battery step (archive/headroom.py)
+  are written once, for an array module passed in, and compiled here with jax.numpy.
 - make(): search a small family of plans (coordinate descent over 3-hour shift blocks, then
   up to two off windows of 1 to 6 hours) and return the cheapest.
 """
@@ -39,8 +41,8 @@ SWEEPS = 3
 # every plan can be written as it is), chosen for 6 h, then 3 h, then single hours; off windows of 1 to 24 h,
 # added until none pays or there are 8 (adjacent ones join, so room heating may stay off for
 # the whole plan). The plan's shift is given as the one in effect: the clipped target minus
-# the curve. Planner(..., **WIDE). One plan takes about 0.5 to 1.5 minutes on a desktop
-# processor against about 10 s for the default family.
+# the curve. Planner(..., **WIDE). One plan takes a few seconds on a desktop processor, the
+# first in a process a few seconds more for compiling.
 WIDE = {"shifts": np.arange(-10.0, 11.0), "blocks": (6, 3, 1), "max_off_windows": 8, "off_lengths": range(1, 25),
         "effective_shift": True}
 
@@ -78,25 +80,22 @@ class State:
     carry: tuple = (1.0, 0.0, 1e9)
 
 
+@jax.jit
 def battery(pv_kw, load_kw, soc):
     """Grid import and feed-in per hour (kWh) and the state of charge after the last hour,
-    with the headroom's battery simulation in 15-minute steps."""
+    with the headroom's battery step (headroom.battery_step) in 15-minute steps."""
     steps = int(round(1 / headroom.DT_H))
-    pv = [v * headroom.DT_H for v in np.repeat(pv_kw, steps)]
-    load = [v * headroom.DT_H for v in np.repeat(load_kw, steps)]
-    _, socs = headroom.simulate(pv, load, soc)
-    imp, feed = np.zeros(len(pv_kw)), np.zeros(len(pv_kw))
-    e = soc * headroom.BATTERY_KWH
-    for i, (p, l) in enumerate(zip(pv, load)):
-        e_new = socs[i] * headroom.BATTERY_KWH
-        if p >= l:
-            feed[i // steps] += p - l - (e_new - e) / headroom.ETA
-        else:
-            imp[i // steps] += l - p - (e - e_new) * headroom.ETA
-        e = e_new
-    return imp, np.clip(feed, 0, None), socs[-1]
+
+    def step(e, pv_load):
+        e, imported, fed_in = headroom.battery_step(e, *pv_load, xp=jnp)
+        return e, (imported, fed_in)
+
+    quarters = lambda kw: jnp.repeat(jnp.asarray(kw, dtype=float), steps) * headroom.DT_H
+    e, (imported, fed_in) = jax.lax.scan(step, soc * headroom.BATTERY_KWH, (quarters(pv_kw), quarters(load_kw)))
+    return imported.reshape(-1, steps).sum(axis=1), fed_in.reshape(-1, steps).sum(axis=1), e / headroom.BATTERY_KWH
 
 
+TERMS = ("energy", "comfort", "too_warm", "floor_wear", "stored_heat", "battery_end", "switching")
 HISTORY_DAYS = 7  # household load profile for the plan: the mean by hour of day before the start
 
 
@@ -115,9 +114,8 @@ def wear_history(d, end, cfg):
     running = (d["space_heating"][:end] > 0.3) & (d["tank"][:end] == 0)
     n = end - end % unit.PER_HOUR
     lw = np.where(running, d["leaving_water"][:end], np.nan)[:n].reshape(-1, unit.PER_HOUR)
-    hourly_lw = [np.nanmean(r) if np.isfinite(r).any() else None for r in lw]
-    _, e = costs.floor_wear(hourly_lw, 0.0, cfg)
-    return e
+    threshold = cfg["floor_wear"]["threshold_c"]
+    return costs.wear_average([max(0.0, float(np.nanmean(r)) - threshold) if np.isfinite(r).any() else 0.0 for r in lw], cfg)
 
 
 def heat_content(p, x):
@@ -134,7 +132,8 @@ class Planner:
         by default with house.cop at 30 °C leaving water. The plan family: the shifts tried,
         the block lengths the shift is chosen in (hours, one pass of sweeps each, in the order
         given), the number of off windows added at most and their lengths. WIDE holds a
-        family limited only by the unit's range and whole hours."""
+        family limited only by the unit's range and whole hours. The figures of cfg are
+        compiled in at first use: for other figures, make a new Planner."""
         self.p, self.k, self.cfg = p, k, cfg
         self.shifts, self.blocks = np.asarray(shifts, float), tuple(blocks)
         self.max_off_windows, self.off_lengths = max_off_windows, off_lengths
@@ -148,8 +147,44 @@ class Planner:
             return xs, q, e, tgt, carry
 
         self._run = jax.jit(run)
-        self._batch = jax.jit(jax.vmap(run, in_axes=(None, None, {"outdoor": None, "pv": None, "household": None,
-                                                                  "wind": None, "on": 0, "tank": None, "target": 0})))
+
+        def priced(x0, carry0, soc, wear0, stored_cop, edges, fc, on, shift):
+            """One candidate (hourly on and shift) simulated and priced: the cost terms in
+            TERMS' order, and the hourly results."""
+            rep = lambda a: jnp.repeat(a, unit.PER_HOUR)
+            outdoor = rep(fc["outdoor"])
+            drive = {"outdoor": outdoor, "pv": rep(fc["pv_kw"]), "household": rep(fc["gains_kw"]),
+                     "wind": rep(fc["wind"]), "on": rep(on), "tank": jnp.zeros_like(outdoor),
+                     "target": unit.target(outdoor, rep(shift), lim)}
+            xs, q, e, tgt, _ = simulate(p, k, x0, drive, self.rise, self.window, carry0)
+            obs = unit.hourly(house.observe(p, xs))
+            dining = obs[:, 0]
+            # the leaving water of an hour: its mean while heating the floor, NaN if it never ran
+            running = (q > 0).reshape(-1, unit.PER_HOUR)
+            ran = running.sum(axis=1)
+            lw = jnp.where(ran > 0, jnp.where(running, tgt.reshape(-1, unit.PER_HOUR), 0.0).sum(axis=1)
+                           / jnp.maximum(ran, 1), jnp.nan)
+            hp_kwh = unit.hourly(e)
+            imported, fed_in, soc_end = battery(fc["pv_kw"], fc["other_load_kw"] + hp_kwh, soc)
+            wear, wear_end = costs.floor_wear(lw, wear0, cfg, jnp)
+            # each start of room heating, the first one counted against the state before the
+            # plan (plan_costs.toml, [switching])
+            is_on = jnp.concatenate([carry0[0][None], on]) > 0.5
+            starts = jnp.sum(is_on[1:] & ~is_on[:-1])
+            terms = jnp.stack([costs.energy(imported.sum(), fed_in.sum(), cfg), costs.comfort(dining, edges, cfg, jnp),
+                               costs.too_warm(dining, cfg, jnp), wear, self.stored_heat_cost(x0, xs[-1], stored_cop),
+                               self.battery_end_cost(soc, soc_end),
+                               cfg.get("switching", {}).get("eur_per_restart", 0.0) * starts])
+            return terms, {"dining": dining, "corridor": obs[:, 1], "leaving_water": lw, "hp_kwh": hp_kwh,
+                           "import_kwh": imported, "feed_in_kwh": fed_in, "soc_end": soc_end, "wear_end": wear_end,
+                           "below_edge_h": jnp.sum(dining < edges),
+                           "above_warm_h": jnp.sum(dining > cfg["too_warm"]["threshold_c"])}
+
+        # compiled once per planner; the search prices tens of thousands of candidates per
+        # plan and needs only the terms
+        axes = (None,) * 7 + (0, 0)
+        self._terms = jax.jit(jax.vmap(lambda *a: priced(*a)[0], in_axes=axes))
+        self._priced = jax.jit(jax.vmap(priced, in_axes=axes))
 
     def drive(self, fc, on, shift, tank=None):
         """5-minute inputs from hourly ones; on and shift may carry a leading candidate axis."""
@@ -160,59 +195,52 @@ class Planner:
                 "wind": rep(fc.wind), "on": rep(on), "tank": rep(np.zeros(HOURS)) if tank is None else tank,
                 "target": target}
 
-    def evaluate(self, fc, state, on, shift):
-        """Simulate candidates (on, shift: arrays of shape (n, 48)) and price them. Returns the
-        total cost per candidate and the details of each."""
-        n = on.shape[0]
-        if self.effective_shift and n > 1:
-            # the wide family's batches come in many sizes, and each size is compiled anew:
-            # fill up to the next power of two with copies of the first candidate
-            fill = (1 << (n - 1).bit_length()) - n
-            on = np.concatenate([on, np.repeat(on[:1], fill, axis=0)])
-            shift = np.concatenate([shift, np.repeat(shift[:1], fill, axis=0)])
-        xs, q, e, tgt, _ = self._batch(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry),
-                                       self.drive(fc, on, shift))
-        xs, q, e, tgt = (np.asarray(a)[:n] for a in (xs, q, e, tgt))
-        on = on[:n]
+    def _compiled(self, priced, fc, state):
+        """A function (on, shift) -> the result of a compiled pricing for candidates (arrays of
+        shape (n, hours)); what does not change between a plan's candidates is converted once."""
         hours = [(fc.start + dt.timedelta(hours=h)).astimezone(TZ) for h in range(HOURS)]
+        fixed = (jnp.asarray(state.x, dtype=float), tuple(jnp.asarray(c, dtype=float) for c in state.carry),
+                 jnp.asarray(state.soc, dtype=float), jnp.asarray(state.wear, dtype=float),
+                 jnp.asarray(self.stored_heat_cop(float(np.mean(fc.outdoor[-24:]))), dtype=float),
+                 jnp.asarray([costs.edge(h, self.cfg) for h in hours]),
+                 {name: jnp.asarray(getattr(fc, name)[:HOURS], dtype=float)
+                  for name in ("outdoor", "pv_kw", "gains_kw", "other_load_kw", "wind")})
+
+        def run(on, shift):
+            n = on.shape[0]
+            if n > 1 and n != self.shifts.size:
+                # the off windows' batches come in many sizes, and each size is compiled anew:
+                # fill up with copies of the first candidate, to the size of the shifts' batch
+                # or beyond it to the next power of two
+                fill = (self.shifts.size if n < self.shifts.size else 1 << (n - 1).bit_length()) - n
+                on = np.concatenate([on, np.repeat(on[:1], fill, axis=0)])
+                shift = np.concatenate([shift, np.repeat(shift[:1], fill, axis=0)])
+            return jax.tree.map(lambda a: np.asarray(a)[:n], priced(*fixed, on, shift))
+
+        return run
+
+    def pricing(self, fc, state):
+        """A function (on, shift) -> the cost terms of candidates (arrays of shape (n, hours))
+        as an array (n, len(TERMS)), in one compiled call: what the search uses."""
+        return self._compiled(self._terms, fc, state)
+
+    def evaluate(self, fc, state, on, shift):
+        """Simulate candidates (on, shift: arrays of shape (n, hours)) and price them. Returns
+        the total cost per candidate and the details of each."""
+        terms, results = self._compiled(self._priced, fc, state)(np.asarray(on, float), np.asarray(shift, float))
         out = []
-        per_restart = self.cfg.get("switching", {}).get("eur_per_restart", 0.0)
-        for c in range(on.shape[0]):
-            o = self.price(hours, xs[c], q[c], e[c], tgt[c], fc, state)
-            # each start of room heating in the plan, the first one counted against the state
-            # before the plan (plan_costs.toml, [switching])
-            o["cost"]["switching"] = per_restart * unit.restarts(np.r_[float(state.carry[0]), on[c]])
-            o["cost"]["total"] += o["cost"]["switching"]
-            out.append(o)
+        for c in range(terms.shape[0]):
+            cost = dict(zip(TERMS, (float(v) for v in terms[c])))
+            cost["total"] = sum(cost.values())
+            out.append({"cost": cost} | {name: a[c] for name, a in results.items()})
         return np.array([o["cost"]["total"] for o in out]), out
 
-    def price(self, hours, xs, q, e, tgt, fc, state, recorded_e=None):
-        """Hourly results and the cost terms of one simulated run (5-minute arrays)."""
-        cfg = self.cfg
-        obs = unit.hourly(np.asarray(house.observe(self.p, xs)))
-        running = q > 0
-        lw = np.where(running, tgt, np.nan).reshape(-1, unit.PER_HOUR)
-        lw_h = np.array([np.nanmean(r) if np.isfinite(r).any() else np.nan for r in lw])
-        hp_kwh = unit.hourly(e if recorded_e is None else recorded_e)
-        imp, feed, soc = battery(fc.pv_kw, fc.other_load_kw + hp_kwh, state.soc)
-        wear, wear_end = costs.floor_wear(list(lw_h), state.wear, cfg)
-        dining = list(obs[:, 0])
-        terms = {"energy": costs.energy(imp.sum(), feed.sum(), cfg), "comfort": costs.comfort(dining, hours, cfg),
-                 "too_warm": costs.too_warm(dining, cfg), "floor_wear": wear,
-                 "stored_heat": self.stored_heat_cost(state.x, xs[-1], fc),
-                 "battery_end": self.battery_end_cost(state.soc, soc)}
-        terms["total"] = sum(terms.values())
-        return {"cost": terms, "dining": obs[:, 0], "corridor": obs[:, 1], "leaving_water": lw_h,
-                "hp_kwh": hp_kwh, "import_kwh": imp, "feed_in_kwh": feed, "soc_end": soc, "wear_end": wear_end,
-                "below_edge_h": sum(t < costs.edge(h, cfg) for t, h in zip(dining, hours)),
-                "above_warm_h": sum(t > cfg["too_warm"]["threshold_c"] for t in dining)}
-
-    def stored_heat_cost(self, x_start, x_end, fc):
-        """What buying back the heat the house lost over the plan would cost: without this
-        term, switching off in the plan's last hours looks free (an end-of-horizon effect)."""
+    def stored_heat_cost(self, x_start, x_end, cop):
+        """What buying back the heat the house lost over the plan would cost at the given COP
+        (stored_heat_cop at the last day's mean outdoor temperature): without this term,
+        switching off in the plan's last hours looks free (an end-of-horizon effect)."""
         lost = heat_content(self.p, x_start) - heat_content(self.p, x_end)
-        c = self.stored_heat_cop(float(np.mean(fc.outdoor[-24:])))
-        return lost * self.cfg["energy"]["import_eur_per_kwh"] / c
+        return lost * self.cfg["energy"]["import_eur_per_kwh"] / cop
 
     def battery_end_cost(self, soc_start, soc_end):
         """The battery's charge at the plan's end, valued like the stored heat (principal,
@@ -232,9 +260,11 @@ class Planner:
         starts = [(np.ones(HOURS), np.asarray(baseline_shift, float)), (np.ones(HOURS), np.zeros(HOURS))]
         if previous is not None:
             starts.insert(0, tuple(np.asarray(a, float) for a in previous))
+        terms = self.pricing(fc, state)
+        totals_of = lambda on, shift: terms(on, shift).sum(axis=1)
         best_cost, best = math.inf, None
         for on, shift in starts:
-            cost, on, shift = self._descend(fc, state, on.copy(), shift.copy())
+            cost, on, shift = self._descend(totals_of, on.copy(), shift.copy())
             for _ in range(self.max_off_windows):
                 cand_on = [on]
                 for s in range(HOURS):
@@ -244,11 +274,11 @@ class Planner:
                             c[s:s + n] = 0
                             cand_on.append(c)
                 cand_on = np.array(cand_on)
-                totals, _ = self.evaluate(fc, state, cand_on, np.repeat(shift[None], len(cand_on), 0))
+                totals = totals_of(cand_on, np.repeat(shift[None], len(cand_on), 0))
                 if totals.argmin() == 0:
                     break
                 on = cand_on[totals.argmin()]
-                cost, on, shift = self._descend(fc, state, on, shift)
+                cost, on, shift = self._descend(totals_of, on, shift)
             if cost < best_cost:
                 best_cost, best = cost, (on, shift)
         on, shift = best
@@ -259,8 +289,8 @@ class Planner:
         _, details = self.evaluate(fc, state, on[None], shift[None])
         return {"start": fc.start, "on": on, "shift": shift, **details[0]}
 
-    def _descend(self, fc, state, on, shift):
-        cost = self.evaluate(fc, state, on[None], shift[None])[0][0]
+    def _descend(self, totals_of, on, shift):
+        cost = totals_of(on[None], shift[None])[0]
         shifts = self.shifts
         for block in self.blocks:
             for _ in range(SWEEPS):
@@ -270,7 +300,7 @@ class Planner:
                         continue  # the shift does nothing while room heating is off
                     cand = np.repeat(shift[None], shifts.size, 0)
                     cand[:, b:b + block] = shifts[:, None]
-                    totals, _ = self.evaluate(fc, state, np.repeat(on[None], shifts.size, 0), cand)
+                    totals = totals_of(np.repeat(on[None], shifts.size, 0), cand)
                     if totals.min() < cost - 1e-6:
                         cost, shift, improved = totals.min(), cand[totals.argmin()], True
                 if not improved:

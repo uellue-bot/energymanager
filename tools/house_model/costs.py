@@ -1,7 +1,9 @@
 """Cost terms of a room-heating plan (spec room-heating-plan; requirements S3).
 
-Standard library only. All figures come from plan_costs.toml; every function works on
-hourly values (one per hour of the plan), in euros.
+All figures come from plan_costs.toml; every function works on hourly values (one per hour
+of the plan), in euros. The terms over arrays (share, comfort, too_warm, floor_wear) take
+the array module as xp: numpy by default, jax.numpy where the planner compiles them
+(plan.py), so each term is written once. The rest needs the standard library only.
 """
 import math
 import tomllib
@@ -37,28 +39,37 @@ def edge(local: datetime, cfg: dict) -> float:
     return c["edge_c"] - (c["night_offset_k"] if is_night(local, cfg) else 0.0)
 
 
-def share(kelvin_below: float, cfg: dict) -> float:
-    """Share of the rent for a shortfall, linear between the configured points."""
+def _module(xp):
+    if xp is None:
+        import numpy
+        return numpy
+    return xp
+
+
+def share(kelvin_below, cfg: dict, xp=None):
+    """Share of the rent for a shortfall (K, a number or an array), linear between the
+    configured points; none up to the first point, the last point's share beyond it."""
+    xp = _module(xp)
     pts = cfg["comfort"]["share_points"]
-    if kelvin_below <= pts[0][0]:
-        return 0.0
-    for (k0, s0), (k1, s1) in zip(pts, pts[1:]):
-        if kelvin_below <= k1:
-            return s0 + (s1 - s0) * (kelvin_below - k0) / (k1 - k0)
-    return pts[-1][1]
+    below = xp.asarray(kelvin_below, dtype=float)
+    between = xp.interp(below, xp.asarray([k for k, _ in pts], dtype=float), xp.asarray([s for _, s in pts], dtype=float))
+    return xp.where(below <= pts[0][0], 0.0, between)
 
 
-def comfort(temps: list[float], hours: list[datetime], cfg: dict) -> float:
-    """Comfort cost of hourly temperatures (the model's dining room value), with the local
-    start time of each hour."""
+def comfort(temps, edges, cfg: dict, xp=None):
+    """Comfort cost of hourly temperatures (the model's dining room value) against the
+    comfort edge of each hour (edge() at the hour's local start time)."""
+    xp = _module(xp)
     rent_h = cfg["comfort"]["rent_eur_per_month"] / HOURS_PER_MONTH
-    return sum(share(edge(h, cfg) - t, cfg) * rent_h for t, h in zip(temps, hours))
+    return xp.sum(share(xp.asarray(edges, dtype=float) - xp.asarray(temps, dtype=float), cfg, xp) * rent_h)
 
 
-def too_warm(temps: list[float], cfg: dict) -> float:
+def too_warm(temps, cfg: dict, xp=None):
+    """Cost of hourly temperatures above the threshold, with the square of the excess."""
+    xp = _module(xp)
     w = cfg["too_warm"]
     k = w["anchor_eur_per_day"] / 24 / (w["anchor_c"] - w["threshold_c"]) ** 2
-    return sum(k * max(0.0, t - w["threshold_c"]) ** 2 for t in temps)
+    return xp.sum(k * xp.maximum(0.0, xp.asarray(temps, dtype=float) - w["threshold_c"]) ** 2)
 
 
 def wear_average(excess_history: list[float], cfg: dict) -> float:
@@ -71,15 +82,22 @@ def wear_average(excess_history: list[float], cfg: dict) -> float:
     return e
 
 
-def floor_wear(leaving_water: list[float], start_average: float, cfg: dict) -> tuple[float, float]:
+def floor_wear(leaving_water, start_average, cfg: dict, xp=None):
     """Floor wear cost of hourly leaving water (NaN or None while the heating is off counts as
-    no excess), and the running average at the end."""
+    no excess), and the running average at the end. The average after hour n is the start's,
+    faded n hours, plus each hour's excess up to n, faded by its age: as wear_average() steps
+    it, written without a loop so that it can be compiled. For the hours of a plan: time and
+    memory grow with the square of their number (for a long history, wear_average())."""
+    xp = _module(xp)
     f = cfg["floor_wear"]
-    a = 1 - math.exp(-1 / f["time_constant_h"])
+    keep = math.exp(-1 / f["time_constant_h"])
     k = f["anchor_eur_per_day"] / 24 / (f["anchor_c"] - f["threshold_c"]) ** 2
-    e, cost = start_average, 0.0
-    for lw in leaving_water:
-        x = 0.0 if lw is None or lw != lw else max(0.0, lw - f["threshold_c"])
-        e += a * (x - e)
-        cost += k * e * e
-    return cost, e
+    lw = xp.asarray(leaving_water, dtype=float)
+    if lw.shape[0] == 0:
+        return 0.0, start_average
+    excess = xp.where(xp.isnan(lw), 0.0, xp.maximum(0.0, lw - f["threshold_c"]))
+    n = xp.arange(1, lw.shape[0] + 1)
+    age = n[:, None] - n[None, :]
+    faded = xp.where(age >= 0, keep ** xp.maximum(age, 0), 0.0)
+    e = keep ** n * start_average + (1 - keep) * (faded @ excess)
+    return k * xp.sum(e * e), e[-1]

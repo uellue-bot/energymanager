@@ -63,7 +63,7 @@ class Run:
         obs = unit.hourly(np.asarray(house.observe(p, xs)))
         lw = np.where(q > 0, tgt, np.nan).reshape(-1, unit.PER_HOUR)
         hp = unit.hourly(e)
-        imp, feed, soc = plan.battery(measured.pv_kw, measured.other_load_kw + hp, self.state.soc)
+        imp, feed, soc = (np.asarray(a) for a in plan.battery(measured.pv_kw, measured.other_load_kw + hp, self.state.soc))
         self.hours += hours
         self.dining += list(obs[:, 0])
         self.corridor += list(obs[:, 1])
@@ -87,7 +87,7 @@ def price_days(run, wear0, cfg):
         on = np.array(run.on[idx[0] * unit.PER_HOUR:(idx[-1] + 1) * unit.PER_HOUR]) > 0.5
         prev = run.on[idx[0] * unit.PER_HOUR - 1] > 0.5 if idx[0] else True
         restarts = int(np.sum(on[1:] & ~on[:-1]) + (on[0] and not prev))
-        terms = {"energy": costs.energy(imp, feed, cfg), "comfort": costs.comfort(din, hrs, cfg),
+        terms = {"energy": costs.energy(imp, feed, cfg), "comfort": costs.comfort(din, [costs.edge(h, cfg) for h in hrs], cfg),
                  "too_warm": costs.too_warm(din, cfg), "floor_wear": wear}
         terms["total"] = sum(terms.values())
         lw = np.array([run.lw[i] for i in idx], float)

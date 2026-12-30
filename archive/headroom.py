@@ -294,24 +294,41 @@ def correction_factor(collector_conn, hourly: dict[datetime, float], now: dateti
 
 # --- battery and headroom ------------------------------------------------------------------
 
+class _Numbers:
+    """The array module for single numbers: what battery_step needs of numpy."""
+    minimum = staticmethod(min)
+    maximum = staticmethod(max)
+
+    @staticmethod
+    def where(condition, a, b):
+        return a if condition else b
+
+
+def battery_step(e, p, l, xp=_Numbers):
+    """One 15-minute step of self-consumption: the battery's energy after it (kWh), grid
+    import and feed-in (kWh), from the energy before, PV and load (kWh in the step). xp: the
+    array module, for single numbers by default; the room heating plan passes jax.numpy and
+    compiles this step (tools/house_model/plan.py)."""
+    lo, hi = SOC_MIN * BATTERY_KWH, SOC_MAX * BATTERY_KWH
+    net = p - l
+    charge = xp.minimum(xp.minimum(net, BATTERY_KW * DT_H), xp.maximum(0.0, hi - e) / ETA)
+    supplied = xp.minimum(p, l)  # PV used in the house goes through the inverter as well
+    discharge = xp.minimum(xp.minimum(-net, BATTERY_KW * DT_H),
+                           xp.minimum(xp.maximum(0.0, e - lo) * ETA, xp.maximum(0.0, INVERTER_KW * DT_H - supplied)))
+    charging = net >= 0
+    return (xp.where(charging, e + charge * ETA, e - discharge / ETA),
+            xp.where(charging, 0.0, -net - discharge), xp.where(charging, net - charge, 0.0))
+
+
 def simulate(pv: list[float], load: list[float], soc: float) -> tuple[float, list[float]]:
     """Self-consumption in 15-minute steps (design decision 4): (grid import in kWh over all
     steps, state of charge after each step)."""
     e = soc * BATTERY_KWH
-    lo, hi = SOC_MIN * BATTERY_KWH, SOC_MAX * BATTERY_KWH
-    cap = INVERTER_KW * DT_H
     grid = 0.0
     socs = []
     for p, l in zip(pv, load):
-        net = p - l
-        if net >= 0:
-            charge = min(net, BATTERY_KW * DT_H, max(0.0, hi - e) / ETA)
-            e += charge * ETA
-        else:
-            supplied = min(p, l)  # PV used in the house goes through the inverter as well
-            discharge = min(-net, BATTERY_KW * DT_H, max(0.0, e - lo) * ETA, max(0.0, cap - supplied))
-            e -= discharge / ETA
-            grid += -net - discharge
+        e, imported, _ = battery_step(e, p, l)
+        grid += imported
         socs.append(e / BATTERY_KWH)
     return grid, socs
 

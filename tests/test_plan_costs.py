@@ -1,6 +1,7 @@
 """Tests for tools/house_model/costs.py and plan_costs.toml (spec room-heating-plan:
 comfort, too-warm and floor wear costs, cost figures in one place). Synthetic data only."""
 
+import importlib.util
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -13,21 +14,55 @@ CFG = costs.load()
 DAY = [datetime(2026, 12, 4) + timedelta(hours=h) for h in range(24)]
 
 
-class Anchors(unittest.TestCase):
-    def test_day_at_the_edge_costs_nothing(self):
-        temps = [costs.edge(h, CFG) for h in DAY]
-        self.assertEqual(costs.comfort(temps, DAY, CFG), 0.0)
+EDGES = [costs.edge(h, CFG) for h in DAY]
 
-    def test_day_two_kelvin_below_costs_ten_percent_of_a_day_of_rent(self):
-        temps = [costs.edge(h, CFG) - 2 for h in DAY]
-        self.assertAlmostEqual(costs.comfort(temps, DAY, CFG), 1500 * 12 / 365.25 * 0.10, delta=0.05)
 
-    def test_night_widens_the_band_but_not_upwards(self):
+class Figures(unittest.TestCase):
+    def test_night_widens_the_band(self):
         day = CFG["comfort"]["edge_c"]
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 22, 0), CFG), day - 1)  # 1 K since 2026-12-29
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 5, 29), CFG), day - 1)
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 5, 30), CFG), day)
         self.assertEqual(costs.edge(datetime(2026, 12, 4, 21, 29), CFG), day)
+
+    def test_energy(self):
+        self.assertAlmostEqual(costs.energy(10.0, 5.0, CFG), 3.0 - 0.4)
+
+    def test_every_figure_has_a_place(self):
+        for section in ("energy", "comfort", "too_warm", "floor_wear", "limits"):
+            self.assertIn(section, CFG)
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy is not installed")
+class Anchors(unittest.TestCase):
+    def test_day_at_the_edge_costs_nothing(self):
+        self.assertEqual(costs.comfort(EDGES, EDGES, CFG), 0.0)
+
+    def test_day_two_kelvin_below_costs_ten_percent_of_a_day_of_rent(self):
+        temps = [e - 2 for e in EDGES]
+        self.assertAlmostEqual(costs.comfort(temps, EDGES, CFG), 1500 * 12 / 365.25 * 0.10, delta=0.05)
+
+    def test_share_of_the_rent_between_and_beyond_the_points(self):
+        # share_points: 1 K 5 %, 2 K 10 %, 3 K 25 %, ..., 8 K 70 %
+        shares = costs.share([-1.0, 0.0, 0.5, 1.0, 2.5, 8.0, 20.0], CFG)
+        for got, want in zip(shares, [0.0, 0.0, 0.025, 0.05, 0.175, 0.70, 0.70]):
+            self.assertAlmostEqual(got, want)
+
+    def test_floor_wear_is_the_average_stepped_hour_by_hour(self):
+        f = CFG["floor_wear"]
+        water = [30.0, 36.0, None, 37.0, 33.5, float("nan"), 35.0] * 9
+        k = f["anchor_eur_per_day"] / 24 / (f["anchor_c"] - f["threshold_c"]) ** 2
+        want, history = 0.0, [1.2]   # an average of 1.2 K before, as one hour of history weighs it
+        e0 = costs.wear_average(history, CFG)
+        for n, lw in enumerate(water):
+            excess = 0.0 if lw is None or lw != lw else max(0.0, lw - f["threshold_c"])
+            history.append(excess)
+            want += k * costs.wear_average(history, CFG) ** 2
+        cost, e = costs.floor_wear(water, e0, CFG)
+        self.assertAlmostEqual(cost, want, places=9)
+        self.assertAlmostEqual(e, costs.wear_average(history, CFG), places=12)
+
+    def test_the_night_does_not_move_the_too_warm_threshold(self):
         self.assertGreater(costs.too_warm([22.0], CFG), 0.0)
 
     def test_full_day_at_23_costs_five_euros(self):
@@ -53,13 +88,6 @@ class Anchors(unittest.TestCase):
 
     def test_heating_off_counts_as_no_excess(self):
         self.assertEqual(costs.floor_wear([float("nan"), None], 0.0, CFG), (0.0, 0.0))
-
-    def test_energy(self):
-        self.assertAlmostEqual(costs.energy(10.0, 5.0, CFG), 3.0 - 0.4)
-
-    def test_every_figure_has_a_place(self):
-        for section in ("energy", "comfort", "too_warm", "floor_wear", "limits"):
-            self.assertIn(section, CFG)
 
 
 if __name__ == "__main__":
