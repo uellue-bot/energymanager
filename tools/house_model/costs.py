@@ -56,9 +56,20 @@ def share(kelvin_below, cfg: dict, xp=None):
     return xp.where(below <= pts[0][0], 0.0, between)
 
 
+def felt(dining, floor, cfg: dict, xp=None):
+    """The temperature the comfort term judges: the dining room value, lowered by floor_weight
+    for each kelvin by which the ground floor's top layer is less than floor_gap_k above it.
+    Never raised: a floor warmer than that (heating in cold weather) must not let the plan
+    hold the room cooler."""
+    xp = _module(xp)
+    c = cfg["comfort"]
+    dining, floor = xp.asarray(dining, dtype=float), xp.asarray(floor, dtype=float)
+    return dining + c.get("floor_weight", 0.0) * xp.minimum(floor - dining - c.get("floor_gap_k", 0.0), 0.0)
+
+
 def comfort(temps, edges, cfg: dict, xp=None):
-    """Comfort cost of hourly temperatures (the model's dining room value) against the
-    comfort edge of each hour (edge() at the hour's local start time)."""
+    """Comfort cost of hourly temperatures (felt() of the model's dining room value) against
+    the comfort edge of each hour (edge() at the hour's local start time)."""
     xp = _module(xp)
     rent_h = cfg["comfort"]["rent_eur_per_month"] / HOURS_PER_MONTH
     return xp.sum(share(xp.asarray(edges, dtype=float) - xp.asarray(temps, dtype=float), cfg, xp) * rent_h)

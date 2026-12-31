@@ -56,7 +56,7 @@ class Run:
 
     def __init__(self, state):
         self.state = state
-        self.hours, self.dining, self.corridor, self.lw = [], [], [], []
+        self.hours, self.dining, self.floor, self.corridor, self.lw = [], [], [], [], []
         self.hp, self.imp, self.feed, self.on = [], [], [], []
 
     def add(self, hours, xs, q, tgt, e, on5, measured, p):
@@ -66,6 +66,7 @@ class Run:
         imp, feed, soc = (np.asarray(a) for a in plan.battery(measured.pv_kw, measured.other_load_kw + hp, self.state.soc))
         self.hours += hours
         self.dining += list(obs[:, 0])
+        self.floor += list(unit.hourly(np.asarray(xs)[:, 0]))  # the ground floor's top layer, for costs.felt
         self.corridor += list(obs[:, 1])
         self.lw += [np.nanmean(r) if np.isfinite(r).any() else np.nan for r in lw]
         self.hp += list(hp)
@@ -82,16 +83,17 @@ def price_days(run, wear0, cfg):
         idx = [i for i, h in enumerate(run.hours) if h.date() == day]
         hrs = [run.hours[i] for i in idx]
         din = [run.dining[i] for i in idx]
+        felt = costs.felt(din, [run.floor[i] for i in idx], cfg)  # what the comfort term judges, as in the plan
         wear, e = costs.floor_wear([run.lw[i] for i in idx], e, cfg)
         imp, feed = sum(run.imp[i] for i in idx), sum(run.feed[i] for i in idx)
         on = np.array(run.on[idx[0] * unit.PER_HOUR:(idx[-1] + 1) * unit.PER_HOUR]) > 0.5
         prev = run.on[idx[0] * unit.PER_HOUR - 1] > 0.5 if idx[0] else True
         restarts = int(np.sum(on[1:] & ~on[:-1]) + (on[0] and not prev))
-        terms = {"energy": costs.energy(imp, feed, cfg), "comfort": costs.comfort(din, [costs.edge(h, cfg) for h in hrs], cfg),
+        terms = {"energy": costs.energy(imp, feed, cfg), "comfort": costs.comfort(felt, [costs.edge(h, cfg) for h in hrs], cfg),
                  "too_warm": costs.too_warm(din, cfg), "floor_wear": wear}
         terms["total"] = sum(terms.values())
         lw = np.array([run.lw[i] for i in idx], float)
-        days[day] = terms | {"hours": len(idx), "below_edge_h": sum(t < costs.edge(h, cfg) for t, h in zip(din, hrs)),
+        days[day] = terms | {"hours": len(idx), "below_edge_h": sum(t < costs.edge(h, cfg) for t, h in zip(felt, hrs)),
                              "above_warm_h": sum(t > cfg["too_warm"]["threshold_c"] for t in din),
                              "restarts": restarts, "hp_kwh": sum(run.hp[i] for i in idx), "import_kwh": imp,
                              "feed_in_kwh": feed, "lw_max": float(np.nanmax(lw)) if np.isfinite(lw).any() else np.nan}

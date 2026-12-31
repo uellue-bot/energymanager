@@ -36,7 +36,7 @@ Every plan, and every hour without a plan with its reason, SHALL be stored with 
 
 ### Requirement: A view of the plan
 
-The dashboard SHALL have a view "Room heating plan" with three charts over the last 24 h and the next 48 h: the inputs, the leaving water with the plan's shift, and the rooms against the comfort edge. Each chart says which line is predicted and which measured (requirements 2.x). The view's summary line says that its figures cover all the hours the plan is made for.
+The dashboard SHALL have a view "Room heating plan" with three charts over the last 24 h and the next 48 h: the inputs, the leaving water with the plan's shift, and the rooms against the comfort edge, with the felt temperature the plan's comfort cost is measured on. Each chart says which line is predicted and which measured (requirements 2.x). The view's summary line says that its figures cover all the hours the plan is made for.
 
 #### Scenario: What the charts hold (principal, 2026-12-10)
 - **WHEN** a plan is shown

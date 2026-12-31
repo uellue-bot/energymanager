@@ -160,6 +160,7 @@ class Planner:
             xs, q, e, tgt, _ = simulate(p, k, x0, drive, self.rise, self.window, carry0)
             obs = unit.hourly(house.observe(p, xs))
             dining = obs[:, 0]
+            felt = costs.felt(dining, unit.hourly(xs[:, 0]), cfg, jnp)  # x[0]: the ground floor's top layer
             # the leaving water of an hour: its mean while heating the floor, NaN if it never ran
             running = (q > 0).reshape(-1, unit.PER_HOUR)
             ran = running.sum(axis=1)
@@ -172,13 +173,13 @@ class Planner:
             # plan (plan_costs.toml, [switching])
             is_on = jnp.concatenate([carry0[0][None], on]) > 0.5
             starts = jnp.sum(is_on[1:] & ~is_on[:-1])
-            terms = jnp.stack([costs.energy(imported.sum(), fed_in.sum(), cfg), costs.comfort(dining, edges, cfg, jnp),
+            terms = jnp.stack([costs.energy(imported.sum(), fed_in.sum(), cfg), costs.comfort(felt, edges, cfg, jnp),
                                costs.too_warm(dining, cfg, jnp), wear, self.stored_heat_cost(x0, xs[-1], stored_cop),
                                self.battery_end_cost(soc, soc_end),
                                cfg.get("switching", {}).get("eur_per_restart", 0.0) * starts])
-            return terms, {"dining": dining, "corridor": obs[:, 1], "leaving_water": lw, "hp_kwh": hp_kwh,
+            return terms, {"dining": dining, "felt": felt, "corridor": obs[:, 1], "leaving_water": lw, "hp_kwh": hp_kwh,
                            "import_kwh": imported, "feed_in_kwh": fed_in, "soc_end": soc_end, "wear_end": wear_end,
-                           "below_edge_h": jnp.sum(dining < edges),
+                           "below_edge_h": jnp.sum(felt < edges),
                            "above_warm_h": jnp.sum(dining > cfg["too_warm"]["threshold_c"])}
 
         # compiled once per planner; the search prices tens of thousands of candidates per

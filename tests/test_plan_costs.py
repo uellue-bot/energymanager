@@ -35,6 +35,13 @@ class Figures(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy is not installed")
 class Anchors(unittest.TestCase):
+    def test_a_cool_floor_lowers_the_temperature_the_comfort_term_judges(self):  # principal, 2026-12-31
+        cfg = {"comfort": {"floor_weight": 0.3, "floor_gap_k": 3.0}}
+        self.assertAlmostEqual(costs.felt(19.6, 22.6, cfg), 19.6)     # the gap of regular operation
+        self.assertAlmostEqual(costs.felt(19.6, 20.4, cfg), 18.94)    # hours after heating went off
+        self.assertAlmostEqual(costs.felt(19.0, 23.5, cfg), 19.0)     # a warmer floor (cold weather) does not raise it
+        self.assertAlmostEqual(costs.felt(19.6, 20.4, {"comfort": {}}), 19.6)  # without a weight: the thermometer
+
     def test_day_at_the_edge_costs_nothing(self):
         self.assertEqual(costs.comfort(EDGES, EDGES, CFG), 0.0)
 

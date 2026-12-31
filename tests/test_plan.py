@@ -144,13 +144,20 @@ class Plan(unittest.TestCase):
         shift = np.full((1, plan.HOURS), 4.0)
         hour = (np.arange(plan.HOURS) + 6) % 24
         fc = forecast(pv_kw=np.where(abs(hour - 12) < 4, 3.0, 0.0), outdoor=np.linspace(-5.0, 9.0, plan.HOURS))
-        state = plan.State(np.array([20.0, 19.0, 20.0, 18.8]), 2.0, 0.9, (0.0, 0.0, 1e9))
+        state = plan.State(np.array([20.0, 19.0, 21.5, 18.8]), 2.0, 0.9, (0.0, 0.0, 1e9))
         planner = plan.Planner(P, K, CFG)
         _, (d,) = planner.evaluate(fc, state, on, shift)
+        # the felt temperature: from each hour's mean of the ground floor's top layer
+        xs = np.asarray(planner._run(jnp.asarray(state.x), jnp.asarray(state.carry), planner.drive(fc, on[0], shift[0]))[0])
+        np.testing.assert_allclose(d["felt"], costs.felt(d["dining"], unit.hourly(xs[:, 0]), CFG), atol=1e-9)
+        self.assertTrue((d["felt"] <= d["dining"]).all() and (d["felt"][12:18] == d["dining"][12:18]).all())  # never raised
         hours = [(START + dt.timedelta(hours=h)).astimezone(plan.TZ) for h in range(plan.HOURS)]
         edges = [costs.edge(h, CFG) for h in hours]
         self.assertGreater(d["cost"]["comfort"], 0.0)
-        self.assertAlmostEqual(d["cost"]["comfort"], float(costs.comfort(d["dining"], edges, CFG)), places=9)
+        self.assertAlmostEqual(d["cost"]["comfort"], float(costs.comfort(d["felt"], edges, CFG)), places=9)
+        # the felt temperature: the dining room value, lower in the hours off, when the floor has cooled
+        self.assertNotAlmostEqual(d["cost"]["comfort"], float(costs.comfort(d["dining"], edges, CFG)), places=3)
+        self.assertLess(d["felt"][27] - d["dining"][27], d["felt"][15] - d["dining"][15])  # 7 h off against 6 h on
         self.assertAlmostEqual(d["cost"]["too_warm"], float(costs.too_warm(d["dining"], CFG)), places=9)
         self.assertTrue(np.isnan(d["leaving_water"][5]))  # an hour off: no leaving water, no wear
         wear, wear_end = costs.floor_wear(d["leaving_water"], state.wear, CFG)
@@ -159,7 +166,7 @@ class Plan(unittest.TestCase):
         self.assertAlmostEqual(float(d["wear_end"]), float(wear_end), places=9)
         self.assertAlmostEqual(d["cost"]["energy"], costs.energy(d["import_kwh"].sum(), d["feed_in_kwh"].sum(), CFG), places=9)
         self.assertEqual(d["cost"]["switching"], 3 * CFG["switching"]["eur_per_restart"])  # off before, two pauses
-        self.assertEqual(int(d["below_edge_h"]), sum(t < e for t, e in zip(d["dining"], edges)))
+        self.assertEqual(int(d["below_edge_h"]), sum(t < e for t, e in zip(d["felt"], edges)))
         # the battery: per hour what the headroom's simulation gives over the hour's quarters
         load = fc.other_load_kw + d["hp_kwh"]
         quarters = lambda kw: [float(v) * plan.headroom.DT_H for v in np.repeat(kw, 4)]

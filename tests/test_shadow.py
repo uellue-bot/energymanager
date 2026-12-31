@@ -389,6 +389,10 @@ class Figures(unittest.TestCase):
         self.assertLessEqual(pl["cost"]["total"], reg["cost"]["total"] + 1e-9)
         out = shadow.payload(START, NOW, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {})
         self.assertEqual((out["hours"], len(out["steps"])), (60, 60))
+        # the felt temperature of each step, as the plan priced it
+        self.assertEqual([x["felt_c"] for x in out["steps"]], [shadow.r2(v) for v in pl["felt"]])
+        self.assertNotEqual([x["felt_c"] for x in out["steps"]], [x["dining_c"] for x in out["steps"]])
+        self.assertIn("felt_c", shadow.STEP_KEYS)
         self.assertEqual(out["plan"]["off_h"], int(60 - pl["on"].sum()))
         # the next plan starts from all the hours of this one that are left
         on, shift = shadow.carried_on(out, START + dt.timedelta(hours=1), np.full(60, 7.0))

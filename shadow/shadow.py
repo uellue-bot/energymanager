@@ -360,7 +360,7 @@ def r2(v):
 
 
 STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_water_c", "regular_leaving_water_c",
-             "dining_c", "regular_dining_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh")
+             "dining_c", "regular_dining_c", "felt_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh")
 
 
 def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0,
@@ -376,6 +376,7 @@ def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_no
                       "on": int(pl["on"][h]), "shift_k": r2(pl["shift"][h]), "regular_shift_k": r2(regular_shift[h]),
                       "leaving_water_c": r2(planned_lw[h]), "regular_leaving_water_c": r2(regular_lw[h]),
                       "dining_c": r2(pl["dining"][h]), "regular_dining_c": r2(reg["dining"][h]),
+                      "felt_c": r2(pl["felt"][h]),  # what the comfort term compares with the edge
                       "edge_c": r2(costs.edge(hour.astimezone(TZ), cfg)),
                       "hp_kwh": r2(pl["hp_kwh"][h]), "regular_hp_kwh": r2(reg["hp_kwh"][h]),
                       "import_kwh": r2(pl["import_kwh"][h]), "regular_import_kwh": r2(reg["import_kwh"][h])})

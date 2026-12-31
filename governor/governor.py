@@ -274,8 +274,9 @@ def choose(shadow, sources, now, test_days, tz):
     passing = {}
     for (lw, n), det in zip(keys, details):
         dining = np.asarray(det["dining"][h0:h1])
+        felt = np.asarray(det["felt"][h0:h1])  # what the comfort term judges: lower while the floor is cool
         edge = np.array([costs.edge(hours[h], shadow.cfg) for h in range(h0, h1)])
-        ok = bool((dining >= edge).all() and (dining <= TOO_WARM_C).all())
+        ok = bool((felt >= edge).all() and (dining <= TOO_WARM_C).all())
         point = (lw, n > 0)
         if ok and (point not in passing or n > passing[point][0]):
             passing[point] = (n, det)

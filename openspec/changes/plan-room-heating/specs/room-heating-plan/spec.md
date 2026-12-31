@@ -36,14 +36,18 @@ The battery's end cost SHALL be the charge the battery lacks at the plan's end a
 
 ### Requirement: Comfort cost below the comfort edge
 
-The comfort cost SHALL be zero at or above the comfort edge and grow with the kelvin below it, as a share of the assumed rent prorated per hour: about 5–10 % up to 2 K below, 20–30 % at 2–4 K below, 50–70 % further below (requirements S3, `design/research/rent-reduction-heating.md`, option A). It is measured on the model's value for the dining room thermometer, which includes the floor's warmth. From 21:30 to 05:30 the edge is 2 K lower.
+The comfort cost SHALL be zero at or above the comfort edge and grow with the kelvin below it, as a share of the assumed rent prorated per hour: about 5–10 % up to 2 K below, 20–30 % at 2–4 K below, 50–70 % further below (requirements S3, `design/research/rent-reduction-heating.md`, option A). It is measured on a felt temperature: the model's value for the dining room thermometer, lowered by a configured weight (0.3) for each kelvin by which the ground floor's top layer is less than a configured gap (3 K, that of regular operation) above it, and never raised (principal, 2026-12-31, item 254). From 21:30 to 05:30 the edge is lower by the configured night offset (1 K since 2026-12-29).
 
 #### Scenario: At the edge
-- **WHEN** the model's dining room value stays at or above the configured edge by day (18.8 °C, calibrated on the hand-tuned settings) and 2 K below it from 21:30 to 05:30 for the whole plan
+- **WHEN** the felt temperature stays at or above the configured edge by day (18.8 °C, calibrated on the hand-tuned settings) and no more than the night offset below it from 21:30 to 05:30 for the whole plan
 - **THEN** the comfort cost is 0 €
 
+#### Scenario: A cool floor (principal, 2026-12-31, item 254)
+- **WHEN** the model's dining room value is 19.6 °C and the ground floor's top layer 20.4 °C, hours after room heating went off
+- **THEN** the comfort cost is that of 18.94 °C, and with the top layer at 23.5 °C that of 19.6 °C
+
 #### Scenario: A day 2 K below
-- **WHEN** the model's dining room value stays 2 K below the edge for a whole day with the configuration's starting values
+- **WHEN** the felt temperature stays 2 K below the edge for a whole day with the configuration's starting values
 - **THEN** the comfort cost for that day is about 4.9 € (10 % of 1500 € a month, prorated; the starting value at the top of the courts' 5–10 % for up to 2 K)
 
 ### Requirement: Too-warm cost, not a cap

@@ -587,6 +587,7 @@ class TestChoose(unittest.TestCase):
         import shadow
         import plan
         self.shadow_mod, self.plan = shadow, plan
+        self.floor_cool_k = 0.0  # how far the felt temperature is below the dining room's in hours off
 
     def fake(self, outdoor_c, dining_of):
         """A shadow whose prepare gives a constant forecast and whose evaluate gives each
@@ -597,8 +598,9 @@ class TestChoose(unittest.TestCase):
 
         class Planner:
             def evaluate(self, fc, state, on, shift):
-                details = [{"dining": dining_of(o, s), "below_edge_h": 0, "hp_kwh": np.ones(plan.HOURS)}
-                           for o, s in zip(on, shift)]
+                details = [{"dining": d, "felt": d - outer.floor_cool_k * (1 - o), "below_edge_h": 0,
+                            "hp_kwh": np.ones(plan.HOURS)}
+                           for o, d in ((o, dining_of(o, s)) for o, s in zip(on, shift))]
                 return None, details
 
             def drive(self, fc, on, shift):
@@ -644,6 +646,11 @@ class TestChoose(unittest.TestCase):
         test, why = g.choose(sh, (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
                              {(34.0, True, 1): 1, (30.0, True, 1): 2, (28.0, True, 1): 1}, TZ)
         self.assertEqual((test["leaving_water_c"], test["off_h"]), (32.0, 4))
+        # with the floor cooling too, the felt temperature is 0.5 K lower in hours off: 3 h pass
+        self.floor_cool_k = 0.5
+        test, why = g.choose(self.fake(8.0, dining), (None, None, None), at(18, 30, DAY - dt.timedelta(days=1)),
+                             {(34.0, True, 1): 1, (30.0, True, 1): 2, (28.0, True, 1): 1}, TZ)
+        self.assertEqual((test["leaving_water_c"], test["off_h"]), (32.0, 3))
 
     def test_too_warm_point_skipped(self):
         sh = self.fake(11.0, lambda on, shift: 20.0 + shift[-1] * 0 + (shift > 6) * 4.0)
