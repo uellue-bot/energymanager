@@ -43,9 +43,10 @@ STEP = extract_inputs.STEP
 RECORD_DAYS = plan.HISTORY_DAYS   # read from the recorder: the load profile's days
 ESTIMATE_DAYS = 3                 # the house model's state: run over the last days
 GAIN = 1 / 12                     # per 5-minute step towards the thermometers: one hour's time constant
-RUN_AT_MIN = 20                   # after the archive's hourly headroom record (design 7)
+RUN_AT_MIN = 50                   # the plan for an hour is made this far into the hour before it (design 7)
+LEAD = dt.timedelta(minutes=60 - RUN_AT_MIN)
 MAX_AGE = {"temperature forecast": dt.timedelta(hours=3), "state of charge": dt.timedelta(minutes=45)}
-# The newest report each recorded input must have before a plan's start (Home Assistant's
+# The newest report each recorded input must have before a plan is made (Home Assistant's
 # last_reported_ts, which moves on also when the value stays the same). Limits above the
 # longest gaps seen 2026-12-07 to 12-10: dining room 75 min, inverter 2 min, leaving water
 # 140 min. The upper corridor's thermometer reports up to 5 h apart and is not required.
@@ -59,7 +60,7 @@ PAST_HOURS = 24
 # them; with 12 h more, those hours are not among the 48 shown.
 SERVED_PLAN_HOURS = 60
 RETRY = dt.timedelta(minutes=5)   # after a failure other than a missing input
-STORE_FAILURE_MIN = 50            # from then on such a failure is stored as the hour's reason
+STORE_FAILURE_AFTER = dt.timedelta(minutes=20)  # this far into the plan's first hour such a failure is stored as the hour's reason
 CURRENT_FOR = dt.timedelta(hours=1, minutes=30)  # a plan is served as current until its start + this
 
 SCHEMA = """
@@ -89,7 +90,8 @@ def ro(path):
 
 def check_reports(ha, start):
     """Raise plan.Missing when an input in MAX_REPORT_AGE has not reported within its limit
-    before start: the grid holds a last value for hours, which must not pass as current."""
+    before start (for a plan made before its first hour: before the time it is made): the
+    grid holds a last value for hours, which must not pass as current."""
     for entity, (name, limit) in MAX_REPORT_AGE.items():
         row = ha.execute("SELECT max(coalesce(s.last_reported_ts, s.last_updated_ts)) FROM states s"
                          " JOIN states_meta m ON s.metadata_id = m.metadata_id WHERE m.entity_id = ?"
@@ -118,8 +120,9 @@ def outdoor_hourly(archive, t0, t1):
 
 def forecast(archive, collector, start, now, hours=plan.HOURS, kwp=None):
     """Outdoor temperature (°C) and PV (kWh) for the hours from start, as issued before now
-    (the headroom forecast made in the hour of start: an earlier one does not cover all 48 h),
-    and the state of charge at start. Hours past the headroom forecast's 48 h take their PV
+    (the headroom forecast made in the hour of start or, for a plan made before its first
+    hour, in the hour of now), and the state of charge at start, or the newest before it.
+    Hours past the headroom forecast's 48 h take their PV
     from the source it is made of (headroom.hourly_pv; needs the PV's peak power kwp).
     Raises plan.Missing with the reason."""
     row = archive.execute("SELECT fetched_at, body FROM fetch WHERE service = 'open-meteo' AND http_status = 200"
@@ -129,18 +132,19 @@ def forecast(archive, collector, start, now, hours=plan.HOURS, kwp=None):
     hourly = json.loads(row[1])["hourly"]
     temps = {utc(t): v for t, v in zip(hourly["time"], hourly["temperature_2m"]) if v is not None}
     made = archive.execute("SELECT max(made_at) FROM headroom_forecast WHERE made_at < ?", (iso(now),)).fetchone()[0]
-    if made is None or utc(made) < start:
-        raise plan.Missing(f"headroom forecast (PV): none made since {iso(start)}")
+    newest = min(start, now.replace(minute=0, second=0, microsecond=0))
+    if made is None or utc(made) < newest:
+        raise plan.Missing(f"headroom forecast (PV): none made since {iso(newest)}")
     pv, quarters = {}, {}
     for step, kwh in archive.execute("SELECT step_start, pv_kwh FROM headroom_forecast WHERE made_at = ?", (made,)):
         hour = utc(step).replace(minute=0, second=0)
         pv[hour] = pv.get(hour, 0.0) + kwh
         quarters[hour] = quarters.get(hour, 0) + 1
+    oldest = min(start, now) - MAX_AGE["state of charge"]  # a plan made before its first hour: its age at now
     soc = collector.execute("SELECT value FROM state WHERE object = 'battery.soc' AND read_at <= ? AND read_at >= ?"
-                            " ORDER BY read_at DESC LIMIT 1",
-                            (iso(start), iso(start - MAX_AGE["state of charge"]))).fetchone()
+                            " ORDER BY read_at DESC LIMIT 1", (iso(start), iso(oldest))).fetchone()
     if soc is None:
-        raise plan.Missing(f"state of charge: none between {iso(start - MAX_AGE['state of charge'])} and {iso(start)}")
+        raise plan.Missing(f"state of charge: none between {iso(oldest)} and {iso(start)}")
     hours = [start + dt.timedelta(hours=h) for h in range(hours)]
     if kwp is not None and any(h not in quarters for h in hours):
         try:
@@ -156,9 +160,11 @@ def forecast(archive, collector, start, now, hours=plan.HOURS, kwp=None):
     return outdoor, pv_kwh, float(soc[0])
 
 
-def record(ha, archive, start, wind):
+def record(ha, archive, start, wind, now=None):
     """The house model's inputs on the 5-minute grid over the RECORD_DAYS before start, and the
-    thermometers' readings (dining room, upper corridor)."""
+    thermometers' readings (dining room, upper corridor). For a plan made at now, before
+    start: the steps not yet measured through hold the last values, the powers their last
+    full 5-minute mean."""
     t1 = int(start.timestamp())
     t0 = t1 - RECORD_DAYS * 86400
     times, cols = extract_inputs.grid(ha, t0, t1)
@@ -170,6 +176,11 @@ def record(ha, archive, start, wind):
     th = sorted(temps)
     outdoor = np.interp(t, [h.timestamp() for h in th], [temps[h] for h in th])
     col = {k: arr(k) for k in ("leaving_water", "tank", "proxy_w", "pv_w", "load_w")}
+    if now is not None:
+        # a step's power is the mean of the readings so far: one reading of a cycling
+        # compressor is not the step's mean, so these steps are bridged from the last full one
+        partial = t + STEP > now.timestamp()
+        col["proxy_w"][partial] = col["load_w"][partial] = np.nan
     try:
         d = inputs.derive(col, cols["heating"], outdoor, np.full(t.size, wind))
     except ValueError:
@@ -264,8 +275,8 @@ class Shadow:
         at now; also the recorded inputs, the thermometers' readings and the estimated states
         (the research governor uses the same). Raises plan.Missing."""
         outdoor, pv_kwh, soc = forecast(archive, collector, start, now, self.hours, self.kwp)
-        check_reports(ha, start)
-        d, y = record(ha, archive, start, self.wind)
+        check_reports(ha, min(start, now))  # a plan made before its first hour: the reports' age at now
+        d, y = record(ha, archive, start, self.wind, now)
         first = y.shape[0] - ESTIMATE_DAYS * 24 * unit.PER_HOUR
         xs = estimate(self.p, d, y, first, self.measured_heat(d))
         local_hour = np.array([dt.datetime.fromtimestamp(x, TZ).hour for x in d["t"]])
@@ -585,11 +596,19 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None,
     return Handler
 
 
+def plan_start(now):
+    """The first hour of the plan to make at now: the hour that starts within LEAD, so that
+    the plan is there when its first hour begins (principal, 2026-12-31); else the current
+    hour, for a plan that failed before or a service started within the hour."""
+    return (now + LEAD).replace(minute=0, second=0, microsecond=0)
+
+
 def run_once(shadow, env, now):
-    """Make and store the plan of the current hour unless stored already. Returns whether the
-    hour is settled; a failure other than a missing input (for example a store that cannot be
-    opened while Home Assistant restarts) is retried, and stored from STORE_FAILURE_MIN on."""
-    start = now.replace(minute=0, second=0, microsecond=0)
+    """Make and store the plan for plan_start(now) unless stored already. Returns whether that
+    hour is settled; a missing input or a failure (for example a store that cannot be opened
+    while Home Assistant restarts) is retried, and stored as the hour's reason once the hour
+    is STORE_FAILURE_AFTER old."""
+    start = plan_start(now)
     conn = connect(env["EM_SHADOW_DB"])
     try:
         if conn.execute("SELECT 1 FROM plan WHERE start = ?", (iso(start),)).fetchone():
@@ -605,11 +624,15 @@ def run_once(shadow, env, now):
                   f" regular {result['regular']['cost_eur']['total']:.2f} € ({s:+.2f}), {time.monotonic() - t:.0f} s",
                   flush=True)
         except plan.Missing as why:
-            store(conn, start, now, missing=str(why))
             print(f"{iso(now)} no plan for {iso(start)}: {why}", flush=True)
+            # an input may be late for a moment (the hour's headroom forecast is made a few
+            # minutes past the hour): tried again like any failure
+            if now < start + STORE_FAILURE_AFTER:
+                return False
+            store(conn, start, now, missing=str(why))
         except Exception as e:
             print(f"{iso(now)} no plan for {iso(start)}, failed:\n{traceback.format_exc()}", flush=True)
-            if now.minute < STORE_FAILURE_MIN:
+            if now < start + STORE_FAILURE_AFTER:
                 return False
             store(conn, start, now, missing=f"failed: {type(e).__name__}: {e}")
         finally:
@@ -694,19 +717,20 @@ def main():
     shadow = Shadow(refit_figures=unit_model.FIGURES, hours=SERVED_PLAN_HOURS, kwp=float(env["EM_KWP"]))
     efficiency_figures = Shadow()  # the efficiency view's estimate stays on house_fit.toml and unit.py's K
     while True:
-        now = dt.datetime.now(UTC)
-        settled = now.minute < RUN_AT_MIN
-        if not settled:
-            try:  # a failure must not stop the hourly runs
-                settled = run_once(shadow, env, now)
-            except Exception:
-                print(f"{iso(now)} failed:\n{traceback.format_exc()}", flush=True)
+        now = started = dt.datetime.now(UTC)
+        settled = False
+        try:  # a failure must not stop the hourly runs
+            settled = run_once(shadow, env, now)
+        except Exception:
+            print(f"{iso(now)} failed:\n{traceback.format_exc()}", flush=True)
         now = dt.datetime.now(UTC)
         next_run = now.replace(minute=RUN_AT_MIN, second=0, microsecond=0)
         if next_run <= now:
             next_run += dt.timedelta(hours=1)
         if not settled:
             next_run = min(next_run, now + RETRY)
+        elif plan_start(now) != plan_start(started):
+            next_run = now  # the run went past RUN_AT_MIN: the next hour's plan is due
         try:  # once a day, after the hour's plan (change heat-pump-efficiency)
             done = efficiency_once(efficiency_figures, env, now)
         except Exception:

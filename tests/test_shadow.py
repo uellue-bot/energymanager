@@ -121,6 +121,28 @@ class Inputs(unittest.TestCase):
                 shadow.check_reports(recorder(fresh | {entity: limit.total_seconds() / 60 + 5}), START)
 
 
+    def test_a_plan_made_before_its_first_hour_holds_the_last_full_power(self):  # review of 2026-12-31
+        # the compressor at 0.9 kW; at 05:50:20 one reading of 4.5 kW, the plan for 06:00 made at 05:51
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE states_meta (metadata_id INT, entity_id TEXT)")
+        db.execute("CREATE TABLE states (metadata_id INT, state TEXT, last_updated_ts REAL, last_reported_ts REAL)")
+        s = START.timestamp()
+        rows = {"sensor.rct_power_storage_consumer_power": [(s - 1500, "1000")],
+                "sensor.altherma_climatecontrol_austrittswasser_temperatur": [(s - 3600, "30.0")],
+                "sensor.altherma_domestichotwatertank_tanktemperatur": [(s - 3600, "45.0")],
+                "climate.altherma_leaving_water_temperature": [(s - 3600, "heat")],
+                **{f"sensor.rct_power_storage_consumer_power_p{i}": [(s - 1500, "300"), (s - 580, "1500")] for i in (1, 2, 3)}}
+        for i, (entity, states) in enumerate(rows.items()):
+            db.execute("INSERT INTO states_meta VALUES (?, ?)", (i, entity))
+            db.executemany("INSERT INTO states VALUES (?, ?, ?, NULL)", [(i, state, t) for t, state in states])
+        now = START - dt.timedelta(minutes=9)
+        d, _ = shadow.record(db, archive(), START, 2.0, now)
+        np.testing.assert_allclose(d["space_heating"][-4:], 0.9)      # 05:40 to 05:55: the last full mean held
+        self.assertEqual((d["heating_on"][-1], d["leaving_water"][-1]), (1.0, 30.0))
+        d, _ = shadow.record(db, archive(), START, 2.0)               # read after the hour: as measured
+        np.testing.assert_allclose(d["space_heating"][-4:], [0.9, 0.9, 4.14, 4.5])  # the step from 05:50 began at 0.9
+
+
 @unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
 class Estimate(unittest.TestCase):
     def test_follows_the_thermometers(self):
@@ -194,12 +216,51 @@ class Record(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
                    "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
-            self.assertFalse(shadow.run_once(Failing(), env, START.replace(minute=20)))
+            # the plan for the hour from START is made 10 minutes before it
+            self.assertFalse(shadow.run_once(Failing(), env, START - dt.timedelta(minutes=10)))
+            self.assertFalse(shadow.run_once(Failing(), env, START.replace(minute=15)))
             conn = sqlite3.connect(env["EM_SHADOW_DB"])
             self.assertIsNone(conn.execute("SELECT 1 FROM plan").fetchone())
-            self.assertTrue(shadow.run_once(Failing(), env, START.replace(minute=50)))
-            self.assertIn("failed", conn.execute("SELECT missing FROM plan").fetchone()[0])
+            self.assertTrue(shadow.run_once(Failing(), env, START.replace(minute=20)))
+            self.assertEqual([(s, "failed" in m) for s, m in conn.execute("SELECT start, missing FROM plan")],
+                             [(iso(START), True)])
+            self.assertTrue(shadow.run_once(Failing(), env, START.replace(minute=45)))  # settled: not tried again
             conn.close()
+
+    def test_a_missing_input_is_tried_again_until_20_past(self):  # review of 2026-12-31
+        import tempfile
+
+        class Late:  # e.g. the hour's headroom forecast, made a few minutes past the hour
+            def make(self, *args, **kwargs):
+                raise plan.Missing("headroom forecast (PV): none made since the hour")
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/ha.db", "EM_ARCHIVE_DB": f"{d}/ha.db", "EM_COLLECTOR_DB": f"{d}/ha.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            sqlite3.connect(env["EM_HA_DB"]).close()
+            for minutes in (-10, 0, 15):
+                self.assertFalse(shadow.run_once(Late(), env, START + dt.timedelta(minutes=minutes)))
+            conn = sqlite3.connect(env["EM_SHADOW_DB"])
+            self.assertIsNone(conn.execute("SELECT 1 FROM plan").fetchone())
+            self.assertTrue(shadow.run_once(Late(), env, START.replace(minute=20)))
+            self.assertEqual(conn.execute("SELECT start, missing FROM plan").fetchall(),
+                             [(iso(START), "headroom forecast (PV): none made since the hour")])
+            conn.close()
+
+    def test_a_plan_is_made_ten_minutes_before_its_first_hour(self):  # principal, 2026-12-31
+        self.assertEqual(shadow.plan_start(START - dt.timedelta(minutes=10)), START)
+        self.assertEqual(shadow.plan_start(START - dt.timedelta(minutes=11)), START - dt.timedelta(hours=1))
+        self.assertEqual(shadow.plan_start(START.replace(minute=49, second=59)), START)
+        self.assertEqual(shadow.plan_start(START.replace(minute=50)), START + dt.timedelta(hours=1))
+        # its inputs: the headroom forecast made in the hour before the plan's first, whose 48 h
+        # end an hour early, and the newest state of charge
+        start, now = START + dt.timedelta(hours=1), START.replace(minute=50)
+        outdoor, pv, soc = shadow.forecast(archive(), collector(), start, now)
+        self.assertAlmostEqual(pv[0], 0.4)
+        self.assertTrue(np.isfinite(pv[:-1]).all() and np.isnan(pv[-1]))
+        self.assertEqual(soc, 0.9)
+        with self.assertRaisesRegex(plan.Missing, "headroom forecast"):
+            shadow.forecast(archive(headroom_age_h=1.5), collector(), start, now)  # made in the hour before that
 
     def test_the_previous_plan_carried_on(self):  # principal, 2026-12-30
         regular = np.full(plan.HOURS, 2.0)

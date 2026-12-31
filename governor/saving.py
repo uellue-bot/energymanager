@@ -1,13 +1,14 @@
 """The money-saving governor (change money-saving-governor; requirements S4b): while Home
 Assistant's selector is at "Money-saving governor", it sets room heating on or off and the
-leaving-water shift to what the newest served room heating plan (shadow service) gives for
-the current hour; a plan arrives about 20 minutes into its hour, and until then the step of
-the hour before holds (step_at). It adds no rule of its own to the plan. Before a write it
+leaving-water shift to what the room heating plan (shadow service) gives for the current
+hour; the plan for an hour is made about 10 minutes before it, so each step begins on the
+full hour (newest_plan). It adds no rule of its own to the plan. Before a write it
 only lowers a shift to a limit: the shift's range, the unit's 25-37 °C, and for
 RESTART_WINDOW after room heating came back on the screed's limit (limit_shift). All writes
 go through writer.py.
 
-When it cannot control (Home Assistant or the unit unreadable, no plan for PLAN_MAX_AGE, a
+When it cannot control (Home Assistant or the unit unreadable, no plan for the last
+PLAN_MAX_AGE, a
 failed write, the write budget used up) it writes nothing and stops marking itself alive
 (ALIVE); Home Assistant then puts the unit into its safe state after 30 minutes
 (homeassistant/packages/governor.yaml). It carries on by itself: at once when the inputs or
@@ -28,8 +29,7 @@ ALIVE = "input_datetime.heat_pump_saving_alive"  # stamped each pass in which it
 NOTIFY = ("notify", "energymanager")
 BACK_ACTION = "EM_BACK_TO_UNIT"
 DASHBOARD = "/energy-manager/room-heating-plan"
-PLAN_MAX_AGE = dt.timedelta(hours=3)        # a plan is followed this long after it was made (principal, 2026-12-28)
-PLAN_WAIT = dt.timedelta(minutes=30)        # into an hour, the step before holds this long while the hour's plan is not there (step_at)
+PLAN_MAX_AGE = dt.timedelta(hours=3)        # a plan is followed for this long from its first hour (principal, 2026-12-28)
 RESTART_WINDOW = dt.timedelta(hours=2)      # the screed's limit holds this long after a restart
 RESTART_RISE_K = 10.0                       # the water at most this far above the floor at the restart
 REPEAT_AFTER = dt.timedelta(minutes=15)     # the same value is written again to an entity only after this
@@ -69,14 +69,21 @@ def utc(text):
     return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
-def newest_plan(conn):
-    """The plan made last (shadow record), as {"made_at", "steps", "estimate"}, or None."""
-    row = conn.execute("SELECT made_at, payload FROM plan WHERE payload IS NOT NULL"
-                       " ORDER BY made_at DESC LIMIT 1").fetchone()
+def hour_of(now):
+    return now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def newest_plan(conn, now):
+    """The plan to follow at now (shadow record), as {"start", "made_at", "steps",
+    "estimate"}, or None: the plan for the current hour, or without one the newest for an
+    hour before. A plan is made about 10 minutes before its first hour and counts from that
+    hour on."""
+    row = conn.execute("SELECT made_at, payload, start FROM plan WHERE payload IS NOT NULL AND start <= ?"
+                       " ORDER BY start DESC LIMIT 1", (iso(hour_of(now)),)).fetchone()
     if row is None:
         return None
     p = json.loads(row[1])
-    return {"made_at": utc(row[0]), "steps": p["steps"], "estimate": p.get("estimate") or {}}
+    return {"start": utc(row[2]), "made_at": utc(row[0]), "steps": p["steps"], "estimate": p.get("estimate") or {}}
 
 
 def floor_before(conn, t):
@@ -90,22 +97,25 @@ def floor_before(conn, t):
 
 ON_STATES = ("heat", "cool", "heat_cool")   # the climate entity's states with room heating on, as control() takes them
 SILENT = "not recorded"                     # recorded(): a time from which the recorder wrote nothing
+SILENT_MIN = dt.timedelta(minutes=2)        # no row of any entity for longer is such a time (the longest seen in a week: 41 s)
 
 
 def recorded(conn, entity, since, now):
     """The entity's states in Home Assistant's recorder database from the one in force at since
     until now, in order: [(time, state)]. Where the recorder wrote no row of any entity for
-    longer than UNKNOWN_MAX (Home Assistant or the host down, a power cut), the entity's state
-    is not known: the list has (the start of that time, SILENT)."""
+    longer than SILENT_MIN (Home Assistant or the host down, a power cut), the entity's state
+    is not known until its next row: the list has (the start of that time, SILENT), also for
+    a time that began before since."""
     q = ("SELECT s.last_updated_ts, s.state FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id"
          " WHERE m.entity_id = ? AND s.last_updated_ts {} ? ORDER BY s.last_updated_ts {}")
     t0 = since.timestamp()
     rows = (conn.execute(q.format("<=", "DESC LIMIT 1"), (entity, t0)).fetchall()
             + conn.execute(q.format(">", "ASC"), (entity, t0)).fetchall())
-    last = t0
+    last = conn.execute("SELECT max(last_updated_ts) FROM states WHERE last_updated_ts <= ?", (t0,)).fetchone()[0]
+    last = t0 if last is None else last
     for (t,) in conn.execute("SELECT last_updated_ts FROM states WHERE last_updated_ts > ? AND last_updated_ts <= ?"
                              " ORDER BY last_updated_ts", (t0, now.timestamp())).fetchall() + [(now.timestamp(),)]:
-        if t - last > UNKNOWN_MAX.total_seconds():
+        if t - last > SILENT_MIN.total_seconds():
             rows.append((last, SILENT))
         last = t
     # at the same time, a state before the silence that begins with it
@@ -140,22 +150,9 @@ def on_since(states, now):
     return since
 
 
-def step_at(plan, now, carried_out=None):
-    """The plan's step to carry out now, or None. A step is carried out from when its hour's
-    plan arrives (about 20 past) until the next plan arrives: in the first PLAN_WAIT of an
-    hour, while the newest plan is from before the hour, the step of the hour before holds
-    if it is the one being carried out (carried_out: that step's start). Otherwise each hour
-    would begin on the older plan's next step and change again 20 minutes later (principal,
-    2026-12-31). In every other case it is the step of the hour that contains now: after
-    PLAN_WAIT without a new plan, and when the governor starts or is selected within the
-    wait, so that it does not begin with an hour that is over."""
-    hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    steps = {utc(s["start"]): s for s in plan["steps"]}
-    before = hour - dt.timedelta(hours=1)
-    if (plan["made_at"] < hour and now - hour < PLAN_WAIT and carried_out is not None
-            and utc(carried_out) == before and before in steps):
-        return steps[before]
-    return steps.get(hour)
+def step_at(plan, now):
+    """The plan's step for the hour that contains now, or None."""
+    return {utc(s["start"]): s for s in plan["steps"]}.get(hour_of(now))
 
 
 def shift_bounds(curve_c):
@@ -220,7 +217,7 @@ class Saver:
         self.alive_failed = False
         self.lowered = (None, 0)    # (restart time, shifts lowered at once since it)
         self.virtual = {}           # in a dry run: the state as if its writes had been made
-        self.logged = None          # (step, plan made at, shift) last put into the table hour: the step being carried out
+        self.logged = None          # (step, plan made at, shift) last put into the table hour
 
     def still_selected(self):
         try:
@@ -361,11 +358,13 @@ class Saver:
         except Exception as e:
             raise CannotControl("plan", f"the plans cannot be read ({type(e).__name__}: {e})") from e
         try:
-            plan = newest_plan(conn)
-            if plan is None or now - plan["made_at"] > PLAN_MAX_AGE:
-                raise CannotControl("plan", "no room heating plan made in the last"
-                                    f" {PLAN_MAX_AGE.seconds // 3600} h")
-            step = step_at(plan, now, None if self.logged is None else self.logged[0])
+            plan = newest_plan(conn, now)
+            # counted from the plan's first hour: a plan is made 10 minutes before it, and the
+            # next one counts only from its own first hour
+            if plan is None or now - plan["start"] >= PLAN_MAX_AGE:
+                raise CannotControl("plan", "no room heating plan for this hour or the"
+                                    f" {PLAN_MAX_AGE.seconds // 3600 - 1} before it")
+            step = step_at(plan, now)
             if step is None:
                 raise CannotControl("plan", "the newest room heating plan has no step for this time")
             want_on = bool(step["on"])

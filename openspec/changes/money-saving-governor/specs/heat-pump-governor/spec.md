@@ -28,18 +28,18 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 
 ### Requirement: Carrying out the plan
 
-While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the newest served room heating plan gives for the current hour, and nothing else. A plan arrives about 20 minutes into its hour: until it does, and at most until half past, the governor SHALL keep the step of the hour before if it was carrying that step out; when it is selected or starts, it begins with the current hour's step. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
+While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the room heating plan stored for the current hour gives for it, and nothing else. The plan for an hour is made before that hour; the governor SHALL carry out its first step from the full hour on. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
 
 #### Scenario: An hour with heating on (E38)
-- **WHEN** the newest plan gives room heating on and a shift of +2 for the current hour, and room heating has been on for hours with shift 0
+- **WHEN** the plan for the current hour gives room heating on and a shift of +2, and room heating has been on for hours with shift 0
 - **THEN** the governor sets the shift to +2 and writes nothing more in that hour
 
 #### Scenario: An hour with heating off (assumed)
-- **WHEN** the newest plan gives room heating off for the current hour and the unit is on
+- **WHEN** the plan for the current hour gives room heating off and the unit is on
 - **THEN** the governor switches room heating off and leaves the shift as it is
 
 #### Scenario: Nothing to change (assumed)
-- **WHEN** the newest plan gives for the current hour what the unit already has
+- **WHEN** the plan for the current hour gives what the unit already has
 - **THEN** the governor writes nothing
 
 #### Scenario: The unit's schedule resets the shift (assumed)
@@ -56,7 +56,7 @@ Before each write the money-saving governor SHALL check, independently of the pl
 
 ### Requirement: The screed's limit at the write
 
-For 2 h after room heating came back on, the money-saving governor SHALL lower a shift so that the target is no more than 10 °C above the floor's temperature at the restart, less the margin by which the water settles above a target, and record the write as limited. A restart from a floor so cool that the unit's lowest target breaks this SHALL go ahead and be recorded. When the governor starts or is selected with room heating on, it SHALL take the time room heating came on from Home Assistant's recorded states of the last 2 h. A time of more than 15 minutes in which the unit was unavailable or nothing was recorded SHALL count as room heating off.
+For 2 h after room heating came back on, the money-saving governor SHALL lower a shift so that the target is no more than 10 °C above the floor's temperature at the restart, less the margin by which the water settles above a target, and record the write as limited. A restart from a floor so cool that the unit's lowest target breaks this SHALL go ahead and be recorded. When the governor starts or is selected with room heating on, it SHALL take the time room heating came on from Home Assistant's recorded states of the last 2 h. A time of more than 15 minutes in which the unit was unavailable or its state was not recorded SHALL count as room heating off.
 
 #### Scenario: The governor starts after a power cut (review, 2026-12-31)
 - **WHEN** the host and the unit were without power for 5 h, the unit resumes with room heating on, and the governor starts 4 minutes after Home Assistant
@@ -80,18 +80,18 @@ For 2 h after room heating came back on, the money-saving governor SHALL lower a
 
 ### Requirement: Without a current plan
 
-When no new plan was made, the money-saving governor SHALL keep following the last plan's hours for up to 3 h after that plan was made. After that it SHALL stop writing until a plan is there again.
+When no plan is stored for the current hour, the money-saving governor SHALL keep following the newest plan for an hour before it, for the 3 h from that plan's first hour. After that it SHALL stop writing until a plan is there again.
 
 #### Scenario: One hour without a plan (principal, 2026-12-28, item 214)
-- **WHEN** room heating is on, the plan for the hour from 14:00 could not be made, and the plan made at 13:20 gives room heating off from 14:00 to 15:00
-- **THEN** the governor switches room heating off at 14:30, following the plan of 13:20, and keeps it off until the next plan arrives, or until 15:30 if none does
+- **WHEN** room heating is on, the plan for the hour from 14:00 could not be made, and the plan made at 12:50 gives room heating off from 14:00 to 15:00
+- **THEN** the governor switches room heating off at 14:00, following the plan of 12:50, and keeps it off until 15:00, when the plan made at 14:50 counts
 
-#### Scenario: The hour's plan arrives (principal, 2026-12-31)
-- **WHEN** the plan made at 09:20 gives a shift of −1 from 09:00 and 0 from 10:00, and the plan made at 10:20 gives −1 from 10:00
+#### Scenario: A new plan for each hour (principal, 2026-12-31, items 249, 251)
+- **WHEN** the plan made at 08:50 gives a shift of −1 from 09:00 and 0 from 10:00, and the plan made at 09:50 gives −1 from 10:00
 - **THEN** the shift stays at −1 throughout, and nothing is written at 10:00
 
 #### Scenario: No plan for 3 h (E40)
-- **WHEN** no plan has been made since 13:20 and it is 16:20
+- **WHEN** the newest plan is the one for the hours from 13:00, made at 12:50, and it is 16:00
 - **THEN** the governor stops writing, the principal is notified, and the unit is put into its safe state
 
 ### Requirement: Safe state when the money-saving governor cannot control

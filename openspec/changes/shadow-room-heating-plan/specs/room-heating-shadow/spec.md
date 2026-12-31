@@ -8,11 +8,11 @@ Run the room-heating plan every hour on the live state of the house and the fore
 
 ### Requirement: A plan every hour, advice only
 
-Every hour, the shadow run SHALL make a plan for room heating over 60 h (capability `room-heating-plan`) starting at the full hour, from the house's state estimated from the last three days of measurements, the latest temperature forecast, the battery's state of charge, the latest solar headroom forecast's PV for the first 48 h and, past them, the PV computed as that forecast computes it. It SHALL keep the whole plan and serve its first 48 h: a plan lets the house cool in its last hours, since it does not see what follows them, and those hours are not shown. It SHALL write nothing to any device.
+Every hour, the shadow run SHALL make a plan for room heating over 60 h (capability `room-heating-plan`) starting at the next full hour, made before that hour begins, from the house's state estimated from the last three days of measurements, the latest temperature forecast, the battery's state of charge, the latest solar headroom forecast's PV for the first 48 h and, past them, the PV computed as that forecast computes it. It SHALL keep the whole plan and serve its first 48 h: a plan lets the house cool in its last hours, since it does not see what follows them, and those hours are not shown. It SHALL write nothing to any device.
 
 #### Scenario: A plan in an ordinary hour (E16)
-- **WHEN** the hour's headroom forecast, a temperature forecast, a state of charge newer than 45 minutes and the room thermometers' readings are available
-- **THEN** within the hour a plan is made with 60 hourly steps, of which the first 48 are served, each with on or off, the shift, the planned leaving water, the predicted dining room value, the outdoor temperature and PV it was made on
+- **WHEN** 10 minutes before a full hour the current hour's headroom forecast, a temperature forecast, a state of charge newer than 45 minutes and the room thermometers' readings are available
+- **THEN** before that full hour a plan is made with 60 hourly steps from it, of which the first 48 are served, each with on or off, the shift, the planned leaving water, the predicted dining room value, the outdoor temperature and PV it was made on
 
 #### Scenario: An input is missing (E2)
 - **WHEN** an input above is missing or older than the limit
