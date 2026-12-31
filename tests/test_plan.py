@@ -149,8 +149,7 @@ class Plan(unittest.TestCase):
         _, (d,) = planner.evaluate(fc, state, on, shift)
         # the felt temperature: from each hour's mean of the ground floor's top layer
         xs = np.asarray(planner._run(jnp.asarray(state.x), jnp.asarray(state.carry), planner.drive(fc, on[0], shift[0]))[0])
-        np.testing.assert_allclose(d["felt"], costs.felt(d["dining"], unit.hourly(xs[:, 0]), CFG), atol=1e-9)
-        self.assertTrue((d["felt"] <= d["dining"]).all() and (d["felt"][12:18] == d["dining"][12:18]).all())  # never raised
+        np.testing.assert_allclose(d["felt"], costs.felt(d["dining"], unit.hourly(xs[:, 0]), fc.outdoor, CFG), atol=1e-9)
         hours = [(START + dt.timedelta(hours=h)).astimezone(plan.TZ) for h in range(plan.HOURS)]
         edges = [costs.edge(h, CFG) for h in hours]
         self.assertGreater(d["cost"]["comfort"], 0.0)

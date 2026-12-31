@@ -362,7 +362,7 @@ The view has a line with the expected cost and saving, then three charts, each 2
 
 1. **Inputs:** the outdoor temperature and the PV forecast the plan was made on, and both measured: PV by the inverter, the outdoor temperature by the heat pump's own sensor, which reads about 0.6 K warmer than Open-Meteo's on average.
 2. **Leaving water:** the regular leaving water (grey), the plan's target (purple), and bars for the difference: red where the plan runs warmer, blue where cooler, brown where it would switch room heating off. Behind "now", each hour shows the first hour of the plan made then, and the measured leaving water (black), which also shows the tank heating's peaks.
-3. **Dining room:** the house model's value for the dining room thermometer under the plan and under the regular operation, the comfort edge (1 K lower at night), and the thermometer. The thin dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than in regular operation (hours after room heating went off), by 0.3 K for each kelvin of floor temperature missing.
+3. **Dining room:** the house model's value for the dining room thermometer under the plan and under the regular operation, the comfort edge (1 K lower at night), and the thermometer. The thin dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than in regular operation in that weather (hours after room heating went off, or heating with a low shift) and raised while it is warmer, by 0.2 K for each kelvin of floor temperature.
 
 ### How it is computed
 

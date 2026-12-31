@@ -56,7 +56,7 @@ class Run:
 
     def __init__(self, state):
         self.state = state
-        self.hours, self.dining, self.floor, self.corridor, self.lw = [], [], [], [], []
+        self.hours, self.dining, self.floor, self.outdoor, self.corridor, self.lw = [], [], [], [], [], []
         self.hp, self.imp, self.feed, self.on = [], [], [], []
 
     def add(self, hours, xs, q, tgt, e, on5, measured, p):
@@ -67,6 +67,7 @@ class Run:
         self.hours += hours
         self.dining += list(obs[:, 0])
         self.floor += list(unit.hourly(np.asarray(xs)[:, 0]))  # the ground floor's top layer, for costs.felt
+        self.outdoor += list(measured.outdoor)
         self.corridor += list(obs[:, 1])
         self.lw += [np.nanmean(r) if np.isfinite(r).any() else np.nan for r in lw]
         self.hp += list(hp)
@@ -83,7 +84,8 @@ def price_days(run, wear0, cfg):
         idx = [i for i, h in enumerate(run.hours) if h.date() == day]
         hrs = [run.hours[i] for i in idx]
         din = [run.dining[i] for i in idx]
-        felt = costs.felt(din, [run.floor[i] for i in idx], cfg)  # what the comfort term judges, as in the plan
+        # what the comfort term judges, as in the plan
+        felt = costs.felt(din, [run.floor[i] for i in idx], [run.outdoor[i] for i in idx], cfg)
         wear, e = costs.floor_wear([run.lw[i] for i in idx], e, cfg)
         imp, feed = sum(run.imp[i] for i in idx), sum(run.feed[i] for i in idx)
         on = np.array(run.on[idx[0] * unit.PER_HOUR:(idx[-1] + 1) * unit.PER_HOUR]) > 0.5
@@ -146,7 +148,8 @@ def replay(d, p, k, forecasts, cfg, log=print):
         last = pl
         sl = slice(i, i + n)
         hours = [local[j] for j in range(i, i + n, unit.PER_HOUR)]
-        measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other[sl]))
+        measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other[sl]),
+                                   outdoor=unit.hourly(d["outdoor"][sl]))
         shifts_base = np.array([unit.baseline_shift(h) for h in local[sl]])
         for name, on5, shift5, rise in (
                 ("plan", np.repeat(pl["on"][:EVERY_H], unit.PER_HOUR), np.repeat(pl["shift"][:EVERY_H], unit.PER_HOUR),
@@ -189,7 +192,8 @@ def calibrate(d, p, k, cfg, i0, n_hours, wear0, soc0):
     sl = slice(i0, i0 + n_hours * unit.PER_HOUR)
     local = [dt.datetime.fromtimestamp(x, TZ) for x in d["t"][sl]]
     other = np.clip(d["total_load"] - d["space_heating"], 0, None)[sl]
-    measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other))
+    measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other),
+                               outdoor=unit.hourly(d["outdoor"][sl]))
     base_shift = np.array([unit.baseline_shift(h) for h in local])
     day = np.array([0.0 if costs.is_night(h, cfg) else 1.0 for h in local]) * 2 - 1
     runs = {}
@@ -232,7 +236,8 @@ def fixed_run(d, p, k, cfg, i0, n_hours, wear0, soc0, shift5, on5, rise=None):
     sl = slice(i0, i0 + n_hours * unit.PER_HOUR)
     local = [dt.datetime.fromtimestamp(x, TZ) for x in d["t"][sl]]
     other = np.clip(d["total_load"] - d["space_heating"], 0, None)[sl]
-    measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other))
+    measured = SimpleNamespace(pv_kw=unit.hourly(d["pv"][sl]), other_load_kw=unit.hourly(other),
+                               outdoor=unit.hourly(d["outdoor"][sl]))
     drive = {"outdoor": d["outdoor"][sl], "pv": d["pv"][sl], "household": d["household"][sl],
              "wind": d["wind"][sl], "on": on5, "tank": d["tank"][sl],
              "target": unit.target(d["outdoor"][sl], shift5, cfg["limits"])}

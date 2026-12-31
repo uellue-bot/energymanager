@@ -160,7 +160,8 @@ class Planner:
             xs, q, e, tgt, _ = simulate(p, k, x0, drive, self.rise, self.window, carry0)
             obs = unit.hourly(house.observe(p, xs))
             dining = obs[:, 0]
-            felt = costs.felt(dining, unit.hourly(xs[:, 0]), cfg, jnp)  # x[0]: the ground floor's top layer
+            # x[0]: the ground floor's top layer
+            felt = costs.felt(dining, unit.hourly(xs[:, 0]), fc["outdoor"], cfg, jnp)
             # the leaving water of an hour: its mean while heating the floor, NaN if it never ran
             running = (q > 0).reshape(-1, unit.PER_HOUR)
             ran = running.sum(axis=1)

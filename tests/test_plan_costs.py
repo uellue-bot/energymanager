@@ -35,12 +35,18 @@ class Figures(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy is not installed")
 class Anchors(unittest.TestCase):
-    def test_a_cool_floor_lowers_the_temperature_the_comfort_term_judges(self):  # principal, 2026-12-31
-        cfg = {"comfort": {"floor_weight": 0.3, "floor_gap_k": 3.0}}
-        self.assertAlmostEqual(costs.felt(19.6, 22.6, cfg), 19.6)     # the gap of regular operation
-        self.assertAlmostEqual(costs.felt(19.6, 20.4, cfg), 18.94)    # hours after heating went off
-        self.assertAlmostEqual(costs.felt(19.0, 23.5, cfg), 19.0)     # a warmer floor (cold weather) does not raise it
-        self.assertAlmostEqual(costs.felt(19.6, 20.4, {"comfort": {}}), 19.6)  # without a weight: the thermometer
+    def test_the_floor_moves_the_temperature_the_comfort_term_judges(self):  # principal, 2026-12-31, items 254, 255
+        cfg = {"comfort": {"floor_weight": 0.2, "floor_gap_at_0c_k": 4.9, "floor_gap_per_outdoor_k": -0.165,
+                           "floor_gap_min_k": 2.8}}
+        self.assertAlmostEqual(float(costs.usual_floor_gap(5.0, cfg)), 4.075)
+        self.assertAlmostEqual(float(costs.usual_floor_gap(15.0, cfg)), 2.8)   # the curve at its lowest
+        self.assertAlmostEqual(float(costs.felt(19.6, 23.675, 5.0, cfg)), 19.6)   # the gap of regular operation
+        self.assertAlmostEqual(float(costs.felt(19.6, 24.5, 0.0, cfg)), 19.6)     # and in colder weather
+        self.assertAlmostEqual(float(costs.felt(19.6, 20.4, 5.0, cfg)), 18.945)   # hours after heating went off
+        self.assertAlmostEqual(float(costs.felt(19.0, 25.075, 5.0, cfg)), 19.4)   # a floor 2 K warmer than usual (item 255)
+        self.assertAlmostEqual(float(costs.felt(19.6, 20.4, 5.0, {"comfort": {}})), 19.6)  # without a weight: the thermometer
+        for outdoor in (-5.0, 5.0, 15.0):  # the configured figures, the lowest gap included
+            self.assertEqual(costs.felt(19.6, 20.4, outdoor, CFG), costs.felt(19.6, 20.4, outdoor, cfg))
 
     def test_day_at_the_edge_costs_nothing(self):
         self.assertEqual(costs.comfort(EDGES, EDGES, CFG), 0.0)

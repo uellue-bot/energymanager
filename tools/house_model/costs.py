@@ -56,15 +56,26 @@ def share(kelvin_below, cfg: dict, xp=None):
     return xp.where(below <= pts[0][0], 0.0, between)
 
 
-def felt(dining, floor, cfg: dict, xp=None):
-    """The temperature the comfort term judges: the dining room value, lowered by floor_weight
-    for each kelvin by which the ground floor's top layer is less than floor_gap_k above it.
-    Never raised: a floor warmer than that (heating in cold weather) must not let the plan
-    hold the room cooler."""
+def usual_floor_gap(outdoor, cfg: dict, xp=None):
+    """How far the ground floor's top layer is above the dining room value in regular
+    operation at an outdoor temperature (K): a line, not below floor_gap_min_k."""
     xp = _module(xp)
     c = cfg["comfort"]
-    dining, floor = xp.asarray(dining, dtype=float), xp.asarray(floor, dtype=float)
-    return dining + c.get("floor_weight", 0.0) * xp.minimum(floor - dining - c.get("floor_gap_k", 0.0), 0.0)
+    return xp.maximum(c["floor_gap_at_0c_k"] + c["floor_gap_per_outdoor_k"] * xp.asarray(outdoor, dtype=float),
+                      c["floor_gap_min_k"])
+
+
+def felt(dining, floor, outdoor, cfg: dict, xp=None):
+    """The temperature the comfort term judges: the dining room value, lowered by floor_weight
+    for each kelvin by which the ground floor's top layer is less above it than in regular
+    operation at that outdoor temperature (usual_floor_gap), and raised likewise where it is
+    more. Without a weight it is the dining room value."""
+    xp = _module(xp)
+    dining = xp.asarray(dining, dtype=float)
+    weight = cfg["comfort"].get("floor_weight", 0.0)
+    if not weight:
+        return dining
+    return dining + weight * (xp.asarray(floor, dtype=float) - dining - usual_floor_gap(outdoor, cfg, xp))
 
 
 def comfort(temps, edges, cfg: dict, xp=None):
