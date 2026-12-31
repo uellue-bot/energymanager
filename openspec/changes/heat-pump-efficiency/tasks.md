@@ -15,3 +15,7 @@
 ## 4. Short stops (principal, 2026-12-19)
 
 - [x] 4.1 Count pauses under 20 minutes per day, colour the COP points by them, and show them in the starts chart (`shadow/efficiency.py`, the view, README). Verify: test with the 2026-12-15 pattern; on the host, 15 December shows about 75 short stops (2026-12-19, test b0c0b78: 71); a screenshot by the principal (2026-12-19, after b0c0b78).
+
+## 5. Each hour's plan against the measurement (principal, 2026-12-31, item 252)
+
+- [ ] 5.1 Per hour: the plan's and the measured leaving water, shift, electricity, short stops, whether the governor carried out the plan; the summary; the chart and its line in the view; README (`shadow/efficiency.py`, `shadow/shadow.py`, the package, the dashboard). Verify: tests of the hours, the summary and the reads from the records; tried on the host's records before the deploy (2026-12-31: 168 hours, 22 carried out, measured water +0.5 K from the plan's on average over 8 hours, 5.8 kWh against 5.7 kWh planned); on the host, the endpoint and a screenshot by the principal.

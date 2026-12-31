@@ -661,7 +661,13 @@ def efficiency_once(shadow, env, now):
     sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB")]
     try:
         t = time.monotonic()
-        result = efficiency.compute(*sources, env.get("EM_UNIT_FIGURES"), now, shadow.p, shadow.k, shadow.wind)
+        # each hour's plan against the measurement: from this record and, where there is one, the governor's
+        sources.append(ro(env["EM_SHADOW_DB"]))
+        governor = env.get("EM_GOVERNOR_DB")
+        if governor and Path(governor).exists():
+            sources.append(ro(governor))
+        result = efficiency.compute(*sources[:2], env.get("EM_UNIT_FIGURES"), now, shadow.p, shadow.k, shadow.wind,
+                                    plans=sources[2], governor=sources[3] if len(sources) > 3 else None)
     finally:
         for s in sources:
             s.close()

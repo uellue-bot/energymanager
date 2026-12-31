@@ -18,6 +18,7 @@ once a day by the shadow service (shadow.py) from the same read-only stores, ser
 """
 import csv
 import datetime as dt
+import json
 import os
 
 import numpy as np
@@ -120,6 +121,85 @@ def short_stops(power_kw, measured, tank):
     return out
 
 
+SHIFT = "number.altherma_austrittswasser_offset"
+PLAN_DAYS = 7                     # each hour's plan against the measurement: this many days
+
+
+def shift_on_grid(ha, t):
+    """The leaving-water shift in force at each grid time, from Home Assistant's recorder; NaN
+    before the first recorded value and while the entity gave none."""
+    q = ("SELECT s.last_updated_ts, s.state FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id"
+         " WHERE m.entity_id = ? AND s.last_updated_ts {} ORDER BY s.last_updated_ts {}")
+    rows = (ha.execute(q.format("<= ?", "DESC LIMIT 1"), (SHIFT, float(t[0]))).fetchall()
+            + ha.execute(q.format("> ? AND s.last_updated_ts <= ?", "ASC"), (SHIFT, float(t[0]), float(t[-1]))).fetchall())
+    if not rows:
+        return np.full(len(t), np.nan)
+    at = np.searchsorted([r[0] for r in rows], t, side="right") - 1
+    values = np.array([np.nan if extract_inputs.number(r[1]) is None else extract_inputs.number(r[1]) for r in rows])
+    return np.where(at >= 0, values[np.clip(at, 0, None)], np.nan)
+
+
+def plan_hours(first_steps, carried, t, d, measured, shift, stops):
+    """Each hour's plan against what was measured in that hour (principal, 2026-12-31), to see
+    where the plan's model of the unit is off and whether the plan is carried out as made.
+
+    first_steps: {the hour's start (Unix seconds): the first step of the plan made for it};
+    carried: the starts (as in the steps) of the steps the money-saving governor carried out,
+    not in a dry run; t, d, measured: the 5-minute grid, its derived columns and where the
+    power is measured; shift: the shift in force; stops: the grid indices of short stops.
+    Only hours the grid covers whole. The measured leaving water is the mean over the steps in
+    which the compressor ran for room heating, the measured shift the mean over the steps in
+    which room heating was on; the plan's leaving water is the water its unit model expects,
+    None in an hour planned off."""
+    per = 3600 // extract_inputs.STEP
+    index = {int(x): i for i, x in enumerate(t)}
+    stop_hours = [int(t[i]) // 3600 * 3600 for i in stops]
+    mean = lambda values, where: (round(float(values[where].mean()), 2)
+                                  if where.any() else None)
+    rows = []
+    for start in sorted(first_steps):
+        a = index.get(start)
+        if a is None or a + per > len(t):
+            continue
+        step, s = first_steps[start], slice(a, a + per)
+        on = d["heating_on"][s] > 0.5
+        running = (d["space_heating"][s] > RUNNING_KW) & (d["tank"][s] == 0)
+        planned_on = bool(step.get("on"))
+        rows.append({
+            "start": step["start"], "governor": step["start"] in carried,
+            "plan_on": int(planned_on), "on_min": int(on.sum()) * 5,
+            "plan_shift_k": step.get("shift_k") if planned_on else None,
+            "shift_k": mean(shift[s], on & np.isfinite(shift[s])),
+            "plan_leaving_water_c": step.get("leaving_water_c"),
+            "leaving_water_c": mean(d["leaving_water"][s], running & np.isfinite(d["leaving_water"][s])),
+            "plan_hp_kwh": step.get("hp_kwh"),
+            "hp_kwh": round(float(d["space_heating"][s].sum() * unit.STEP_H), 2) if measured[s].all() else None,
+            "run_min": int(running.sum()) * 5, "tank_min": int((d["tank"][s] > 0.5).sum()) * 5,
+            "short_stops": stop_hours.count(start)})
+    return rows
+
+
+def plan_summary(rows):
+    """Over the hours the money-saving governor carried out: how far the measured leaving water
+    was from the plan's (hours with both in which the compressor ran for room heating at least
+    half the time), the electricity of plan and measurement (hours with both and without tank
+    heating), the minutes room heating was not as planned, and the short stops."""
+    rows = [r for r in rows if r["governor"]]
+    water = [r["leaving_water_c"] - r["plan_leaving_water_c"] for r in rows
+             if r["leaving_water_c"] is not None and r["plan_leaving_water_c"] is not None and r["run_min"] >= 30]
+    # an hour with tank heating: its measured electricity leaves the tank's minutes out, the plan's does not
+    energy = [(r["plan_hp_kwh"], r["hp_kwh"]) for r in rows
+              if r["hp_kwh"] is not None and r["plan_hp_kwh"] is not None and not r["tank_min"]]
+    return {"hours": len(rows), "water_hours": len(water),
+            "water_mean_k": round(float(np.mean(water)), 2) if water else None,
+            "water_mean_abs_k": round(float(np.mean(np.abs(water))), 2) if water else None,
+            "energy_hours": len(energy),
+            "plan_hp_kwh": round(sum(e[0] for e in energy), 1) if energy else None,
+            "hp_kwh": round(sum(e[1] for e in energy), 1) if energy else None,
+            "on_off_differs_min": sum(abs(60 * r["plan_on"] - r["on_min"]) for r in rows),
+            "short_stops": sum(r["short_stops"] for r in rows)}
+
+
 CAUSES = ("after_off", "tank", "cycling", "while_off")
 
 
@@ -138,8 +218,27 @@ def cause(i, previous_end, d):
     return "cycling"
 
 
-def compute(ha, archive, unit_figures, now, p, k, wind):
-    """The payload of /heat-pump-efficiency for the DAYS local days before today."""
+def first_steps(plans, since):
+    """{the hour's start (Unix seconds): the first step of the plan stored for it} from the
+    shadow record, for the hours from since (Unix seconds) on."""
+    out = {}
+    start = shadow.iso(dt.datetime.fromtimestamp(since, UTC))
+    for (payload,) in plans.execute("SELECT payload FROM plan WHERE payload IS NOT NULL AND start >= ?", (start,)):
+        steps = json.loads(payload).get("steps") or []
+        if steps:
+            out[int(dt.datetime.fromisoformat(steps[0]["start"].replace("Z", "+00:00")).timestamp())] = steps[0]
+    return out
+
+
+def carried_out(governor):
+    """The starts of the steps the money-saving governor carried out, not in a dry run."""
+    return {step for (step,) in governor.execute("SELECT DISTINCT step FROM hour WHERE dry_run = 0")}
+
+
+def compute(ha, archive, unit_figures, now, p, k, wind, plans=None, governor=None):
+    """The payload of /heat-pump-efficiency for the DAYS local days before today. plans: the
+    shadow record, governor: the governor's record (either may be None), for each hour's plan
+    against the measurement (plan_hours)."""
     today = now.astimezone(TZ).date()
     end = dt.datetime.combine(today, dt.time(), TZ).astimezone(UTC)
     t1 = int(end.timestamp())
@@ -171,8 +270,17 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
     for a, _, why in starts:
         by_day.setdefault(dates[a], dict.fromkeys(CAUSES, 0))[why] += 1
     stops_by_day = {}
-    for i in short_stops(power, measured, d["tank"]):
+    stops = short_stops(power, measured, d["tank"])
+    for i in stops:
         stops_by_day[dates[i]] = stops_by_day.get(dates[i], 0) + 1
+    hours, hours_missing = [], None
+    if plans is not None:
+        try:  # an addition to the view: a record it cannot read must not cost the rest
+            since = int(dt.datetime.combine(today - dt.timedelta(days=PLAN_DAYS), dt.time(), TZ).timestamp())
+            hours = plan_hours(first_steps(plans, since), carried_out(governor) if governor is not None else set(),
+                               t, d, measured, shift_on_grid(ha, t), stops)
+        except Exception as e:
+            hours_missing = f"{type(e).__name__}: {e}"
 
     panel = panel_days(unit_figures)
     days = []
@@ -246,4 +354,5 @@ def compute(ha, archive, unit_figures, now, p, k, wind):
             "cost_per_start_kwh": round(cost_kwh, 3) if enough else None,
             "cost_per_start_eur": round(cost_kwh * shadow.costs.load()["energy"]["import_eur_per_kwh"], 3)
             if enough else None,
-            "runs": run_list, "curves": curves}
+            "runs": run_list, "curves": curves, "plan_hours": hours, "plan_summary": plan_summary(hours),
+            "plan_hours_missing": hours_missing}

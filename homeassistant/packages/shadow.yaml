@@ -50,3 +50,5 @@ rest:
           - cost_per_start_eur
           - runs
           - curves
+          - plan_hours
+          - plan_summary

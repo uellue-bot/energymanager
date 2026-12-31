@@ -94,6 +94,79 @@ class Efficiency(unittest.TestCase):
         self.assertEqual(attempts, [0, 5, 10, 70])
         shadow._efficiency_tried, shadow._efficiency_failures = None, 0
 
+    def test_each_hours_plan_against_the_measurement(self):  # principal, 2026-12-31
+        # three hours on the 5-minute grid: running at 30 °C with one short stop; off; tank heating
+        t = np.arange(1_800_000_000 // 3600 * 3600, 1_800_000_000 // 3600 * 3600 + 3 * 3600, 300)
+        h = lambda n: slice(12 * n, 12 * n + 12)
+        power = np.zeros(36)
+        power[h(0)] = 0.8
+        power[5] = 0.0
+        power[h(2)] = 2.0
+        tank = np.zeros(36)
+        tank[h(2)] = 1.0
+        on = np.ones(36)
+        on[h(1)] = 0.0
+        lw = np.full(36, 30.0)
+        lw[5] = 26.0  # while stopped: not in the mean
+        lw[h(2)] = 50.0
+        d = {"heating_on": on, "space_heating": np.where(tank > 0, 0.0, power), "tank": tank, "leaving_water": lw}
+        shift = np.r_[np.full(4, 0.0), np.full(32, 2.0)]  # the write came 20 minutes into the first hour
+        iso = lambda n: f"2027-01-15T{8 + n:02d}:00:00Z"
+        import datetime as dt
+        start = lambda n: int(dt.datetime.fromisoformat(iso(n).replace("Z", "+00:00")).timestamp())
+        t = t - t[0] + start(0)
+        steps = {start(0): {"start": iso(0), "on": 1, "shift_k": 2.0, "leaving_water_c": 29.0, "hp_kwh": 0.9},
+                 start(1): {"start": iso(1), "on": 0, "shift_k": 2.0, "leaving_water_c": None, "hp_kwh": 0.0},
+                 start(2): {"start": iso(2), "on": 1, "shift_k": 2.0, "leaving_water_c": 29.5, "hp_kwh": 0.8},
+                 start(3): {"start": iso(3), "on": 1, "shift_k": 2.0, "leaving_water_c": 29.5, "hp_kwh": 0.8}}
+        measured = np.ones(36, bool)
+        measured[h(1)][3] = False
+        rows = efficiency.plan_hours(steps, {iso(0), iso(1)}, t, d, measured, shift,
+                                     efficiency.short_stops(power, measured, tank))
+        self.assertEqual([r["start"] for r in rows], [iso(0), iso(1), iso(2)])  # the fourth hour is not on the grid
+        self.assertEqual(rows[0], {"start": iso(0), "governor": True, "plan_on": 1, "on_min": 60, "plan_shift_k": 2.0,
+                                   "shift_k": 1.33, "plan_leaving_water_c": 29.0, "leaving_water_c": 30.0,
+                                   "plan_hp_kwh": 0.9, "hp_kwh": 0.73, "run_min": 55, "tank_min": 0, "short_stops": 1})
+        self.assertEqual({k: rows[1][k] for k in ("plan_on", "on_min", "plan_shift_k", "shift_k", "leaving_water_c",
+                                                  "hp_kwh", "run_min", "short_stops")},
+                         {"plan_on": 0, "on_min": 0, "plan_shift_k": None, "shift_k": None, "leaving_water_c": None,
+                          "hp_kwh": None, "run_min": 0, "short_stops": 0})  # the power not measured throughout
+        self.assertEqual({k: rows[2][k] for k in ("governor", "leaving_water_c", "hp_kwh", "run_min", "tank_min")},
+                         {"governor": False, "leaving_water_c": None, "hp_kwh": 0.0, "run_min": 0, "tank_min": 60})
+        self.assertEqual(efficiency.plan_summary(rows),
+                         {"hours": 2, "water_hours": 1, "water_mean_k": 1.0, "water_mean_abs_k": 1.0, "energy_hours": 1,
+                          "plan_hp_kwh": 0.9, "hp_kwh": 0.7, "on_off_differs_min": 0, "short_stops": 1})
+        self.assertEqual(efficiency.plan_summary([])["water_mean_k"], None)
+
+    def test_the_shift_and_the_plans_first_steps_from_the_records(self):
+        import json
+        import sqlite3
+        ha = sqlite3.connect(":memory:")
+        ha.executescript("CREATE TABLE states_meta (metadata_id INTEGER PRIMARY KEY, entity_id TEXT);"
+                         "CREATE TABLE states (metadata_id INTEGER, state TEXT, last_updated_ts REAL);"
+                         f"INSERT INTO states_meta VALUES (1, '{efficiency.SHIFT}'), (2, 'sensor.other');"
+                         "INSERT INTO states VALUES (1, '1.0', 500), (1, '-2.0', 1300), (2, '9', 1400),"
+                         " (1, 'unavailable', 1900), (1, '3.0', 2200);")
+        got = efficiency.shift_on_grid(ha, np.arange(900, 2700, 300))
+        np.testing.assert_array_equal(got, [1.0, 1.0, -2.0, -2.0, np.nan, 3.0])
+        np.testing.assert_array_equal(efficiency.shift_on_grid(ha, np.arange(0, 600, 300)), [np.nan, np.nan])
+        ha.execute("DELETE FROM states")
+        self.assertTrue(np.isnan(efficiency.shift_on_grid(ha, np.arange(0, 600, 300))).all())
+        plans = sqlite3.connect(":memory:")
+        plans.execute("CREATE TABLE plan (start TEXT PRIMARY KEY, made_at TEXT NOT NULL, missing TEXT, payload TEXT)")
+        step = lambda hour, shift: {"start": f"2027-01-15T{hour:02d}:00:00Z", "on": 1, "shift_k": shift}
+        plans.executemany("INSERT INTO plan VALUES (?, ?, ?, ?)", [
+            ("2027-01-15T07:00:00Z", "2027-01-15T07:20:00Z", None, json.dumps({"steps": [step(7, 0.0), step(8, 1.0)]})),
+            ("2027-01-15T08:00:00Z", "2027-01-15T08:20:00Z", None, json.dumps({"steps": [step(8, 2.0), step(9, 1.0)]})),
+            ("2027-01-15T09:00:00Z", "2027-01-15T09:20:00Z", "no temperature forecast", None)])
+        got = efficiency.first_steps(plans, 1800000000)  # 2027-01-15T08:00Z
+        self.assertEqual(list(got.values()), [step(8, 2.0)])
+        self.assertEqual(list(got), [1800000000])
+        governor = sqlite3.connect(":memory:")
+        governor.execute("CREATE TABLE hour (step TEXT, dry_run INTEGER)")
+        governor.executemany("INSERT INTO hour VALUES (?, ?)", [("a", 0), ("a", 0), ("b", 1)])
+        self.assertEqual(efficiency.carried_out(governor), {"a"})
+
     def test_recomputed_after_a_start_of_the_service(self):
         import datetime as dt
         import os

@@ -38,6 +38,18 @@ Every pause of the compressor shorter than 20 minutes between two running steps 
 - **WHEN** on 2026-12-15, at 10 °C outdoors, the compressor runs at about 0.7 kW and stops for 5–15 minutes 75 times
 - **THEN** the day shows 75 short stops and no cycling start, and its COP point is coloured by the 75 stops
 
+### Requirement: Each hour's plan against the measurement
+
+For each hour of the last 7 days with a stored room heating plan, the view SHALL show the leaving water that hour's plan expected for it next to the mean measured while the compressor ran for room heating, with the hour's short stops, the planned and the actual shift, the planned and the measured electricity for room heating, and whether the money-saving governor carried out the plan. A summary over the hours it carried out SHALL give the mean difference of the leaving water, the electricity of plan and measurement, the minutes room heating was on or off against the plan, and the short stops.
+
+#### Scenario: The first day of the money-saving governor (principal, 2026-12-31, item 252)
+- **WHEN** on 2026-12-30 the governor carries out the plans, and in the hour from 07:00 UTC the plan expects 31.5 °C and the measured leaving water is 32.6 °C
+- **THEN** that hour shows both values with a filled marker, and the summary counts it
+
+#### Scenario: An hour planned off
+- **WHEN** the plan for an hour has room heating off and the compressor does not run
+- **THEN** the hour shows no leaving water, neither planned nor measured, and counts no minutes against the plan
+
 ### Requirement: The cost of a start
 
 The COP in each 5 minutes of the two hours after a start of room heating SHALL be shown relative to steady running, with the extra electricity per start in kWh and € at the import price, and the number of starts it rests on.

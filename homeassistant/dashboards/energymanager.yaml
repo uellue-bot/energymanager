@@ -911,6 +911,67 @@ views:
                 x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
                 y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.starts_while_off)
 
+          - type: markdown
+            content: >-
+              {% set s = state_attr('sensor.heat_pump_efficiency', 'plan_summary') %}
+              {% if s and s.hours %}
+              **Plan against measurement,** over the {{ s.hours }} hours of the last 7 days in which the
+              money-saving governor carried out the plan:
+              {% if s.water_hours %}the measured leaving water was on average
+              {{ '%+.1f' | format(s.water_mean_k) }} K from the plan's
+              ({{ '%.1f' | format(s.water_mean_abs_k) }} K without the sign, {{ s.water_hours }} hours
+              with the compressor running at least half the time); {% endif %}
+              {% if s.energy_hours %}room heating took {{ s.hp_kwh }} kWh, the plans expected
+              {{ s.plan_hp_kwh }} kWh; {% endif %}
+              room heating was on or off against the plan for {{ s.on_off_differs_min }} minutes;
+              {{ s.short_stops }} short stops.
+              {% else %}
+              **Plan against measurement:** no hour yet in which the money-saving governor carried
+              out the plan (computed once a day, for the days before today).
+              {% endif %}
+
+          - type: custom:plotly-graph
+            title: Leaving water each hour, the plan's and the measured (filled markers = the money-saving governor carried out the plan)
+            raw_plotly_config: true
+            layout:
+              height: 380
+              margin: {l: 60, r: 60, t: 10, b: 50}
+              legend: {orientation: h, x: 0, y: -0.15, yanchor: top}
+              xaxis: {type: date}
+              yaxis: {title: {text: Leaving water (°C)}}
+              yaxis2: {title: {text: Short stops per hour}, overlaying: y, side: right, rangemode: tozero, showgrid: false, dtick: 1}
+            entities:
+              - entity: ""
+                name: Short stops (right axis)
+                type: bar
+                yaxis: y2
+                marker: {color: "#bdbdbd"}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.start)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.short_stops)
+              - entity: ""
+                name: The plan's leaving water
+                type: scatter
+                mode: lines+markers
+                connectgaps: false
+                line: {color: "#1976d2", shape: hv}
+                marker: {size: 4}
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.start)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.plan_leaving_water_c)
+              - entity: ""
+                name: Measured while the compressor ran for room heating
+                type: scatter
+                mode: markers
+                customdata: $ex hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []
+                marker:
+                  color: "#e65100"
+                  size: 7
+                  symbol: |-
+                    $ex getFromConfig("entities.2.customdata").map(r => r.governor ? "circle" : "circle-open")
+                x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.start)
+                y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.plan_hours ?? []).map(r => r.leaving_water_c)
+                hovertemplate: |-
+                  %{x}: measured %{y:.1f} °C, plan %{customdata.plan_leaving_water_c} °C<br>shift %{customdata.shift_k} (plan %{customdata.plan_shift_k}), %{customdata.hp_kwh} kWh (plan %{customdata.plan_hp_kwh})<br>ran %{customdata.run_min} min, tank heating %{customdata.tank_min} min<extra></extra>
+
           - type: custom:plotly-graph
             title: How long the compressor runs per start (E19), coloured by cause as above
             raw_plotly_config: true

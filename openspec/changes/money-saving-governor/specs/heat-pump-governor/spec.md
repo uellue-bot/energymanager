@@ -56,7 +56,19 @@ Before each write the money-saving governor SHALL check, independently of the pl
 
 ### Requirement: The screed's limit at the write
 
-For 2 h after room heating came back on, the money-saving governor SHALL lower a shift so that the target is no more than 10 °C above the floor's temperature at the restart, less the margin by which the water settles above a target, and record the write as limited. A restart from a floor so cool that the unit's lowest target breaks this SHALL go ahead and be recorded.
+For 2 h after room heating came back on, the money-saving governor SHALL lower a shift so that the target is no more than 10 °C above the floor's temperature at the restart, less the margin by which the water settles above a target, and record the write as limited. A restart from a floor so cool that the unit's lowest target breaks this SHALL go ahead and be recorded. When the governor starts or is selected with room heating on, it SHALL take the time room heating came on from Home Assistant's recorded states of the last 2 h. A time of more than 15 minutes in which the unit was unavailable or nothing was recorded SHALL count as room heating off.
+
+#### Scenario: The governor starts after a power cut (review, 2026-12-31)
+- **WHEN** the host and the unit were without power for 5 h, the unit resumes with room heating on, and the governor starts 4 minutes after Home Assistant
+- **THEN** the screed's limit holds for 2 h from the first recorded "on" after the cut
+
+#### Scenario: The governor starts with room heating long on (principal, 2026-12-31, item 253)
+- **WHEN** a deploy restarts the governor and Home Assistant at 12:46, room heating has been on since 03:21, and the plan's shift is +2
+- **THEN** the governor writes +2 and the record shows no limit
+
+#### Scenario: The governor starts soon after a restart of room heating
+- **WHEN** the governor starts 90 minutes after room heating came back on with the floor at 20 °C, and the plan's shift would give a target of 31 °C
+- **THEN** the governor writes the shift that gives a target of about 27 °C, for the 30 minutes left of the 2 h
 
 #### Scenario: The plan's shift is too high after a restart (E39)
 - **WHEN** room heating comes back on with the floor at 20 °C and the plan's shift for that hour would give a target of 31 °C

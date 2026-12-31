@@ -346,6 +346,107 @@ class TestSaving(unittest.TestCase):
         self.run_minutes(T0 + dt.timedelta(minutes=5), 3)
         self.assertEqual(self.ha.calls, [])
 
+    def started_after_a_deploy(self, states):
+        """The governor starts 5 minutes after Home Assistant did (the entity's last change),
+        with room heating on, a shift of 0 and a plan asking for +5; states is the record."""
+        self.make(heating="heat", shift="0.0", changed=T0 - dt.timedelta(minutes=5))
+        self.saver.history = lambda entity, since, now: {writer.HEATING: states}[entity]
+        self.put(*a_plan(T0 - dt.timedelta(minutes=10), [(1, 5.0), (1, 5.0)]))
+        self.run_minutes(T0, 2)
+        return self.ha.calls
+
+    def test_started_with_heating_on_for_long_the_screeds_limit_is_over(self):  # principal, 2026-12-31
+        ago = lambda m: T0 - dt.timedelta(minutes=m)
+        calls = self.started_after_a_deploy([(ago(540), "heat"), (ago(7), "unavailable"), (ago(5), "heat")])
+        self.assertEqual(calls, [("set_value", 5)])
+        self.assertEqual(self.hours(), [(1, 5.0, 5, None, None, 0)])
+
+    def test_started_within_two_hours_of_a_restart_the_screeds_limit_holds(self):
+        ago = lambda m: T0 - dt.timedelta(minutes=m)
+        self.put(*a_plan(ago(100), [(0, 0.0)], floor_c=20.0))  # the floor before the restart
+        calls = self.started_after_a_deploy([(ago(300), "off"), (ago(90), "heat"), (ago(7), "unavailable"),
+                                             (ago(5), "heat")])
+        self.assertEqual(calls, [("set_value", -1)])
+
+    def test_started_without_a_usable_record_the_entitys_last_change_counts(self):
+        for states in ([], [(T0 - dt.timedelta(minutes=30), "heat")]):  # nothing, or not reaching back 2 h
+            with self.subTest(states=states):
+                self.assertEqual(self.started_after_a_deploy(states), [("set_value", -1)])
+        self.make(heating="heat", shift="0.0", changed=T0 - dt.timedelta(minutes=5))
+        self.saver.history = lambda entity, since, now: 1 / 0
+        self.run_minutes(T0, 2)
+        self.assertEqual(self.ha.calls, [("set_value", -1)])
+        whys = [e["why"] for e in self.events("saving restart time from the entity's last change")]
+        self.assertEqual(whys, ["the recorded states do not reach back 2 h"] * 2 + ["ZeroDivisionError: division by zero"])
+
+    def test_started_after_a_power_cut_the_screeds_limit_holds(self):  # review of 2026-12-31
+        # the host and the unit were without power for hours: no "off" is recorded, nothing is
+        ago = lambda m: T0 - dt.timedelta(minutes=m)
+        self.put(*a_plan(ago(400), [(1, 0.0)], floor_c=20.0))
+        calls = self.started_after_a_deploy([(ago(540), "heat"), (ago(300), saving.SILENT), (ago(6), "unavailable"),
+                                             (ago(4), "heat")])
+        self.assertEqual(calls, [("set_value", -1)])
+
+    def test_when_room_heating_came_on_from_its_record(self):
+        now = T0
+        ago = lambda m: now - dt.timedelta(minutes=m)
+        window = now - saving.RESTART_WINDOW
+        for states, want in (
+                ([(ago(540), "heat")], window),
+                ([(ago(540), "heat"), (ago(60), "heat")], window),                              # the same state again
+                ([(ago(540), "off"), (ago(50), "heat")], ago(50)),
+                ([(ago(540), "heat"), (ago(100), "off"), (ago(50), "heat"), (ago(40), "off"), (ago(30), "heat")], ago(30)),
+                ([(ago(540), "off"), (ago(200), "heat")], window),                              # on before the window
+                ([(ago(540), "heat"), (ago(20), "unavailable"), (ago(10), "heat")], window),    # a short spell
+                ([(ago(540), "heat"), (ago(60), "unavailable"), (ago(10), "heat")], ago(10)),   # a long one
+                ([(ago(540), "unavailable"), (ago(110), "heat")], ago(110)),                    # long, from before the window
+                ([(ago(540), "off"), (ago(60), "unavailable"), (ago(55), "heat")], ago(55)),
+                ([(ago(540), "heat"), (ago(3), "off")], now),                                   # the "on" not yet recorded
+                ([(ago(540), "heat"), (ago(3), "unavailable")], window),
+                ([(ago(540), "heat"), (ago(30), "unknown")], now),
+                # the spell counts from its first row, and an "off" within it counts
+                ([(ago(540), "heat"), (ago(60), "unavailable"), (ago(50), "unknown"), (ago(40), "heat")], ago(40)),
+                ([(ago(540), "heat"), (ago(60), "unknown"), (ago(58), "off"), (ago(56), "unknown"), (ago(50), "heat")], ago(50)),
+                # not known to be on at the window's start: the first "on" is a restart
+                ([(ago(125), "unavailable"), (ago(115), "heat")], ago(115)),
+                ([(ago(540), ""), (ago(100), None), (ago(5), "heat")], ago(5)),
+                ([(ago(540), "off"), (ago(100), "auto"), (ago(5), "heat")], ago(5)),
+                ([(ago(540), "cool"), (ago(60), "heat_cool")], window),
+                # the recorder silent: a power cut, Home Assistant down
+                ([(ago(540), "heat"), (ago(300), saving.SILENT), (ago(4), "heat")], ago(4)),
+                ([(ago(540), "heat"), (ago(300), saving.SILENT)], now),
+                ([(ago(540), "heat"), (ago(20), saving.SILENT), (ago(10), "heat")], window),
+                ([(ago(30), "heat")], None),
+                ([], None)):
+            with self.subTest(states=states):
+                self.assertEqual(saving.on_since(states, now), want)
+
+    def test_recorded_states_start_with_the_one_in_force(self):
+        ha = sqlite3.connect(":memory:")
+        ha.executescript("CREATE TABLE states_meta (metadata_id INTEGER PRIMARY KEY, entity_id TEXT);"
+                         "CREATE TABLE states (metadata_id INTEGER, state TEXT, last_updated_ts REAL);"
+                         "INSERT INTO states_meta VALUES (1, 'climate.altherma_leaving_water_temperature'), (2, 'sensor.other');")
+        at = lambda m: (T0 + dt.timedelta(minutes=m))
+        ha.executemany("INSERT INTO states VALUES (?, ?, ?)",
+                       [(1, "off", at(-300).timestamp()), (1, "heat", at(-200).timestamp()), (2, "7", at(-150).timestamp()),
+                        (1, "unavailable", at(-60).timestamp()), (1, "heat", at(-58).timestamp())])
+        # another entity reports every 10 minutes, but not from 100 to 61 minutes ago
+        ha.executemany("INSERT INTO states VALUES (2, '7', ?)",
+                       [(at(-m).timestamp(),) for m in range(410, 0, -10) if not 60 < m < 100])
+        self.assertEqual(saving.recorded(ha, writer.HEATING, at(-120), at(0)),
+                         [(at(-200), "heat"), (at(-100), saving.SILENT), (at(-60), "unavailable"), (at(-58), "heat")])
+        self.assertEqual(saving.recorded(ha, writer.HEATING, at(-400), at(0)),
+                         [(at(-300), "off"), (at(-200), "heat"), (at(-100), saving.SILENT), (at(-60), "unavailable"),
+                          (at(-58), "heat")])
+        # read through, the silence makes the "on" after it a restart
+        self.assertEqual(saving.on_since(saving.recorded(ha, writer.HEATING, at(-120), at(0)), at(0)), at(-58))
+        # nothing recorded up to now, or since the window's start
+        self.assertEqual(saving.recorded(ha, writer.HEATING, at(-30), at(20))[-1], (at(-10), saving.SILENT))  # the last row
+        ha.execute("DELETE FROM states WHERE last_updated_ts > ?", (at(-200).timestamp(),))
+        self.assertEqual(saving.recorded(ha, writer.HEATING, at(-120), at(0)), [(at(-200), "heat"), (at(-120), saving.SILENT)])
+        self.assertEqual(saving.on_since(saving.recorded(ha, writer.HEATING, at(-120), at(0)), at(0)), at(0))
+        ha.close()
+
     def test_a_dry_run_gives_no_sign_of_life_when_a_live_governor_left_heating_off(self):
         self.record.write(T0 - dt.timedelta(hours=1), writer.HEATING, "off", "done")
         self.make(dry_run=True)

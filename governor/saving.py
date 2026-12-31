@@ -35,6 +35,7 @@ RESTART_RISE_K = 10.0                       # the water at most this far above t
 REPEAT_AFTER = dt.timedelta(minutes=15)     # the same value is written again to an entity only after this
 LOWER_AT_ONCE = 3                           # per restart: writes that lower a shift above the screed's limit without that wait
 LEFT_OFF_MAX_AGE = dt.timedelta(hours=48)   # a dry run: how long a live "off" counts as left by the governor
+UNKNOWN_MAX = dt.timedelta(minutes=15)      # recorded as "unavailable" for longer: room heating may have been off (on_since)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hour (
@@ -85,6 +86,58 @@ def floor_before(conn, t):
     if row is None:
         return None
     return (json.loads(row[0]).get("estimate") or {}).get("floor_c")
+
+
+ON_STATES = ("heat", "cool", "heat_cool")   # the climate entity's states with room heating on, as control() takes them
+SILENT = "not recorded"                     # recorded(): a time from which the recorder wrote nothing
+
+
+def recorded(conn, entity, since, now):
+    """The entity's states in Home Assistant's recorder database from the one in force at since
+    until now, in order: [(time, state)]. Where the recorder wrote no row of any entity for
+    longer than UNKNOWN_MAX (Home Assistant or the host down, a power cut), the entity's state
+    is not known: the list has (the start of that time, SILENT)."""
+    q = ("SELECT s.last_updated_ts, s.state FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id"
+         " WHERE m.entity_id = ? AND s.last_updated_ts {} ? ORDER BY s.last_updated_ts {}")
+    t0 = since.timestamp()
+    rows = (conn.execute(q.format("<=", "DESC LIMIT 1"), (entity, t0)).fetchall()
+            + conn.execute(q.format(">", "ASC"), (entity, t0)).fetchall())
+    last = t0
+    for (t,) in conn.execute("SELECT last_updated_ts FROM states WHERE last_updated_ts > ? AND last_updated_ts <= ?"
+                             " ORDER BY last_updated_ts", (t0, now.timestamp())).fetchall() + [(now.timestamp(),)]:
+        if t - last > UNKNOWN_MAX.total_seconds():
+            rows.append((last, SILENT))
+        last = t
+    # at the same time, a state before the silence that begins with it
+    rows.sort(key=lambda r: (r[0], r[1] == SILENT))
+    return [(dt.datetime.fromtimestamp(t, UTC), s) for t, s in rows]
+
+
+def on_since(states, now):
+    """When room heating, on now, last came on, from its recorded states ([(time, state)] in
+    order, the first one in force RESTART_WINDOW ago): the first "on" after the last "off".
+    On throughout: RESTART_WINDOW ago, so the screed's limit is over. Any state that is
+    neither on nor "off" ("unavailable", "unknown", SILENT) for up to UNKNOWN_MAX (Home
+    Assistant restarting, the cloud away) is no off period; for longer, or in force at the
+    window's start, room heating may have been off meanwhile and the "on" after it counts as
+    a restart. None if the states do not reach back that far."""
+    start = now - RESTART_WINDOW
+    if not states or states[0][0] > start:
+        return None
+    since, gap = start, None
+    off = states[0][1] not in ON_STATES  # not known to be on at the window's start
+    for t, state in states:
+        if state != "off" and state not in ON_STATES:
+            gap = t if gap is None else gap
+            continue
+        if state == "off":
+            off = True
+        elif off or (gap is not None and t - gap > UNKNOWN_MAX):
+            since, off = max(t, start), False
+        gap = None
+    if off or (gap is not None and now - gap > UNKNOWN_MAX):
+        return now  # the record ends without the "on" seen now: it has just come on, or is not yet recorded
+    return since
 
 
 def step_at(plan, now, carried_out=None):
@@ -142,11 +195,13 @@ def limit_shift(plan_shift, curve_c, cap=None):
 class Saver:
     """One pass a minute (tick). record is governor.Record; plans() opens the shadow record
     read-only; curve(outdoor) is the unit's heating curve; margin_k is how far the water
-    settles above a target (the unit model's cycle_frac x overshoot)."""
+    settles above a target (the unit model's cycle_frac x overshoot); history(entity, since,
+    now) gives the entity's recorded states as recorded() does."""
 
-    def __init__(self, ha, record, plans, tz, curve, margin_k, dry_run=True, sleep=None, clock=None, wall=None):
+    def __init__(self, ha, record, plans, tz, curve, margin_k, dry_run=True, sleep=None, clock=None, wall=None,
+                 history=None):
         self.ha, self.record, self.plans, self.tz, self.curve = ha, record, plans, tz, curve
-        self.margin_k, self.dry_run = margin_k, dry_run
+        self.margin_k, self.dry_run, self.history = margin_k, dry_run, history
         self.now = None
         self.wall = wall or (lambda: self.now)
         kw = {k: v for k, v in (("sleep", sleep), ("clock", clock)) if v is not None}
@@ -291,14 +346,14 @@ class Saver:
             is_on = self.virtual.get("on", is_on)
             current = self.virtual.get("shift", current)
         # When room heating came on: seen off at the pass before, so now; or, at the first pass
-        # with it on, the entity's last change (a later restart of Home Assistant or a spell of
+        # with it on, from its recorded states (a later restart of Home Assistant or a spell of
         # "unavailable" then changes nothing).
         if not is_on:
             self.on_since = None
         elif self.was_on is False:
             self.on_since = now
         elif self.on_since is None:
-            self.on_since = self.entity_since(heating, now)
+            self.on_since = self.came_on(heating, now)
         self.was_on = is_on
         curve_c = float(self.curve(outdoor_c))
         try:
@@ -373,6 +428,26 @@ class Saver:
             if self.cap is not None and self.cap[0] == now:
                 self.cap = (self.on_since,) + self.cap[1:]
                 self.lowered = (self.on_since, self.lowered[1])
+
+    def came_on(self, heating, now):
+        """When room heating, found on at this governor's first pass, came on: from its
+        recorded states (on_since). A deploy restarts Home Assistant too, which moves the
+        entity's last change to that restart; on 2026-12-31 the screed's limit so held for 2 h
+        after a deploy although room heating had been on for 9 h (principal, 2026-12-31).
+        Without a usable record it is the entity's last change, and the record says why."""
+        if self.history is None:
+            return self.entity_since(heating, now)
+        try:
+            since = on_since(self.history(writer.HEATING, now - RESTART_WINDOW, now), now)
+            why = "the recorded states do not reach back 2 h"
+        except Exception as e:
+            since, why = None, f"{type(e).__name__}: {e}"
+        if since is not None:
+            return since
+        since = self.entity_since(heating, now)
+        self.record.event(self.wall(), "saving restart time from the entity's last change",
+                          {"why": why, "since": iso(since)})
+        return since
 
     @staticmethod
     def entity_since(heating, now):

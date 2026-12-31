@@ -628,9 +628,17 @@ def main():
     # the money-saving governor: the margin by which the water settles above a target is the
     # unit model's, as in the plan (unit_model.simulate)
     u = unit_model.load()[1]
+
+    def history(entity, since, now):
+        conn = shadow.ro(env["EM_HA_DB"])
+        try:
+            return saving.recorded(conn, entity, since, now)
+        finally:
+            conn.close()
+
     saver = saving.Saver(ha, record, lambda: shadow.ro(env["EM_SHADOW_DB"]), shadow.TZ, curve,
                          u["cycle_frac"] * unit_model.OVERSHOOT_K, dry_run=saving_dry,
-                         wall=lambda: dt.datetime.now(UTC))
+                         wall=lambda: dt.datetime.now(UTC), history=history)
     print(f"governor: started{' (dry run)' if dry else ''}"
           f"{', stopped since ' + iso(gov.stopped_at) if gov.stopped_at else ''}"
           f"; money-saving governor{' (dry run)' if saving_dry else ''}", flush=True)
