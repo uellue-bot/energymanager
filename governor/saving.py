@@ -1,9 +1,11 @@
 """The money-saving governor (change money-saving-governor; requirements S4b): while Home
 Assistant's selector is at "Money-saving governor", it sets room heating on or off and the
 leaving-water shift to what the newest served room heating plan (shadow service) gives for
-the current hour. It adds no rule of its own to the plan. Before a write it only lowers a
-shift to a limit: the shift's range, the unit's 25-37 °C, and for RESTART_WINDOW after room
-heating came back on the screed's limit (limit_shift). All writes go through writer.py.
+the current hour; a plan arrives about 20 minutes into its hour, and until then the step of
+the hour before holds (step_at). It adds no rule of its own to the plan. Before a write it
+only lowers a shift to a limit: the shift's range, the unit's 25-37 °C, and for
+RESTART_WINDOW after room heating came back on the screed's limit (limit_shift). All writes
+go through writer.py.
 
 When it cannot control (Home Assistant or the unit unreadable, no plan for PLAN_MAX_AGE, a
 failed write, the write budget used up) it writes nothing and stops marking itself alive
@@ -27,6 +29,7 @@ NOTIFY = ("notify", "energymanager")
 BACK_ACTION = "EM_BACK_TO_UNIT"
 DASHBOARD = "/energy-manager/room-heating-plan"
 PLAN_MAX_AGE = dt.timedelta(hours=3)        # a plan is followed this long after it was made (principal, 2026-12-28)
+PLAN_WAIT = dt.timedelta(minutes=30)        # into an hour, the step before holds this long while the hour's plan is not there (step_at)
 RESTART_WINDOW = dt.timedelta(hours=2)      # the screed's limit holds this long after a restart
 RESTART_RISE_K = 10.0                       # the water at most this far above the floor at the restart
 REPEAT_AFTER = dt.timedelta(minutes=15)     # the same value is written again to an entity only after this
@@ -84,13 +87,22 @@ def floor_before(conn, t):
     return (json.loads(row[0]).get("estimate") or {}).get("floor_c")
 
 
-def step_at(plan, now):
-    """The plan's step for the hour that contains now, or None."""
+def step_at(plan, now, carried_out=None):
+    """The plan's step to carry out now, or None. A step is carried out from when its hour's
+    plan arrives (about 20 past) until the next plan arrives: in the first PLAN_WAIT of an
+    hour, while the newest plan is from before the hour, the step of the hour before holds
+    if it is the one being carried out (carried_out: that step's start). Otherwise each hour
+    would begin on the older plan's next step and change again 20 minutes later (principal,
+    2026-12-31). In every other case it is the step of the hour that contains now: after
+    PLAN_WAIT without a new plan, and when the governor starts or is selected within the
+    wait, so that it does not begin with an hour that is over."""
     hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    for s in plan["steps"]:
-        if utc(s["start"]) == hour:
-            return s
-    return None
+    steps = {utc(s["start"]): s for s in plan["steps"]}
+    before = hour - dt.timedelta(hours=1)
+    if (plan["made_at"] < hour and now - hour < PLAN_WAIT and carried_out is not None
+            and utc(carried_out) == before and before in steps):
+        return steps[before]
+    return steps.get(hour)
 
 
 def shift_bounds(curve_c):
@@ -153,7 +165,7 @@ class Saver:
         self.alive_failed = False
         self.lowered = (None, 0)    # (restart time, shifts lowered at once since it)
         self.virtual = {}           # in a dry run: the state as if its writes had been made
-        self.logged = None          # (step, plan made at, shift) last put into the table hour
+        self.logged = None          # (step, plan made at, shift) last put into the table hour: the step being carried out
 
     def still_selected(self):
         try:
@@ -298,9 +310,9 @@ class Saver:
             if plan is None or now - plan["made_at"] > PLAN_MAX_AGE:
                 raise CannotControl("plan", "no room heating plan made in the last"
                                     f" {PLAN_MAX_AGE.seconds // 3600} h")
-            step = step_at(plan, now)
+            step = step_at(plan, now, None if self.logged is None else self.logged[0])
             if step is None:
-                raise CannotControl("plan", "the newest room heating plan has no step for this hour")
+                raise CannotControl("plan", "the newest room heating plan has no step for this time")
             want_on = bool(step["on"])
             base = shift = note = floor_c = None
             if want_on:

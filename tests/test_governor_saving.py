@@ -24,7 +24,8 @@ if HAVE_NUMPY:
 
 UTC = dt.timezone.utc
 TZ = ZoneInfo("Europe/Berlin")
-T0 = dt.datetime(2026, 12, 29, 10, 0, tzinfo=UTC)  # 11:00 local
+# 11:30 local: half past, when the step of the hour holds even without that hour's plan (saving.PLAN_WAIT)
+T0 = dt.datetime(2026, 12, 29, 10, 30, tzinfo=UTC)
 MARGIN = 2.9
 
 
@@ -118,6 +119,65 @@ class TestSaving(unittest.TestCase):
         self.assertEqual(self.hours(), [(1, 2.0, 2, None, None, 0)])
         self.assertEqual(len(self.ha.alive), 30)
 
+    def test_a_step_holds_until_the_next_plan_arrives(self):  # principal, 2026-12-31
+        hour = T0.replace(minute=0)                            # 11:00 local
+        self.make(heating="heat", shift="-1.0")
+        self.put(*a_plan(hour - dt.timedelta(minutes=40), [(1, -1.0), (1, 0.0), (0, 0.0)]))  # made at 10:20
+        self.run_minutes(hour - dt.timedelta(minutes=5), 25)   # from 10:55; 11:00-11:19: still the step from 10:00
+        self.assertEqual(self.ha.calls, [])
+        self.put(*a_plan(hour + dt.timedelta(minutes=20), [(1, -1.0), (1, 0.0)]))            # the plan of 11:20
+        self.run_minutes(hour + dt.timedelta(minutes=20), 60)  # to 12:19: its first step, unchanged
+        self.assertEqual(self.ha.calls, [])
+        self.put(*a_plan(hour + dt.timedelta(minutes=80), [(1, 2.0), (0, 0.0)]))             # the plan of 12:20
+        self.run_minutes(hour + dt.timedelta(minutes=80), 5)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+        self.assertEqual([r[:3] for r in self.hours()], [(1, -1.0, -1), (1, -1.0, -1), (1, 2.0, 2)])
+
+    def test_without_a_new_plan_the_next_step_starts_at_half_past(self):
+        hour = T0.replace(minute=0)
+        self.make(heating="heat", shift="-1.0")
+        self.put(*a_plan(hour - dt.timedelta(minutes=40), [(1, -1.0), (1, 0.0), (0, 0.0)]))
+        self.run_minutes(hour - dt.timedelta(minutes=5), 35)   # from 10:55 to 11:29
+        self.assertEqual(self.ha.calls, [])
+        self.run_minutes(hour + dt.timedelta(minutes=30), 30)  # no plan at 11:20: the old plan's step for 11:00
+        self.assertEqual(self.ha.calls, [("set_value", 0)])
+        self.run_minutes(hour + dt.timedelta(minutes=60), 30)  # 12:00-12:29: that step still
+        self.assertEqual(self.ha.calls, [("set_value", 0)])
+        self.run_minutes(hour + dt.timedelta(minutes=90), 2)   # 12:30: the old plan's step for 12:00
+        self.assertEqual(self.ha.calls, [("set_value", 0), ("set_hvac_mode", "off")])
+
+    def test_selected_within_the_wait_it_starts_with_the_current_hour(self):  # review of 2026-12-31
+        hour = T0.replace(minute=0)
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(hour - dt.timedelta(minutes=40), [(0, 0.0), (1, 2.0)]))  # the hour before: off
+        self.run_minutes(hour + dt.timedelta(minutes=5), 15)
+        self.assertEqual(self.ha.calls, [("set_value", 2)])   # not switched off for an hour that is over
+
+    def test_a_failed_write_is_tried_again_with_the_step_that_failed(self):
+        hour = T0.replace(minute=0)
+        self.make(heating="heat", shift="0.0")
+        self.put(*a_plan(hour - dt.timedelta(minutes=40), [(1, 2.0), (1, -3.0)]))  # made at 10:20
+        self.ha.fail = True
+        self.run_minutes(hour - dt.timedelta(minutes=39), 5)   # 10:21: the write of +2 fails
+        self.ha.fail = False
+        self.run_minutes(hour, 5)                              # 11:00, within the wait: +2, not the next step
+        self.assertEqual(self.ha.calls, [("set_value", 2)])
+
+    def test_which_step_of_a_plan_counts(self):
+        hour = T0.replace(minute=0)
+        before, at = saving.iso(hour - dt.timedelta(hours=1)), saving.iso(hour)
+        plan = {"made_at": hour - dt.timedelta(minutes=40),
+                "steps": [{"start": before, "on": 0}, {"start": at, "on": 1}]}
+        for minute, carried_out, on in ((5, before, 0),      # carried out: it holds
+                                        (5, None, 1),        # nothing carried out yet: the current hour
+                                        (5, at, 1),
+                                        (30, before, 1)):    # the wait is over
+            with self.subTest(minute=minute, carried_out=carried_out):
+                self.assertEqual(saving.step_at(plan, hour + dt.timedelta(minutes=minute), carried_out)["on"], on)
+        new = plan | {"made_at": hour + dt.timedelta(minutes=5)}   # made in this hour: it counts at once
+        self.assertEqual(saving.step_at(new, hour + dt.timedelta(minutes=6), before)["on"], 1)
+        self.assertIsNone(saving.step_at(plan, hour + dt.timedelta(hours=1, minutes=40), at))
+
     def test_an_hour_with_heating_off_leaves_the_shift(self):
         self.make(heating="heat", shift="3.0")
         self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 3.0), (0, -1.5)]))
@@ -199,9 +259,9 @@ class TestSaving(unittest.TestCase):
         self.make(shift="5.0")  # off, with a shift far above the screed's limit
         self.put(*a_plan(T0 - dt.timedelta(minutes=90), [(0, 0.0), (1, 3.0), (1, 3.0), (1, 3.0)]))
         self.ha.fail = True
-        self.run_minutes(T0 + dt.timedelta(minutes=50), 10)   # the shift's write fails at 11:50
+        self.run_minutes(T0 + dt.timedelta(minutes=20), 10)   # the shift's write fails at 11:50
         self.ha.fail = False
-        self.run_minutes(T0 + dt.timedelta(minutes=60), 3)    # tried again at 12:00
+        self.run_minutes(T0 + dt.timedelta(minutes=30), 3)    # tried again at 12:00
         self.assertEqual(self.ha.calls, [("set_value", -1), ("set_hvac_mode", "heat")])
 
     def test_a_shift_above_the_screeds_limit_is_lowered_at_once(self):
@@ -371,13 +431,13 @@ class TestSaving(unittest.TestCase):
         self.make(heating="heat", shift="0.0")
         self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0), (1, 2.0), (1, 2.0)]))
         self.ha.fail = True
-        self.run_minutes(T0 + dt.timedelta(minutes=5), 55)
+        self.run_minutes(T0 + dt.timedelta(minutes=5), 25)
         rows = self.record.conn.execute("SELECT result FROM write").fetchall()
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0][0].startswith("failed"))
         self.assertEqual((len(self.ha.notes), self.ha.alive), (1, []))
         self.ha.fail = False
-        self.run_minutes(T0 + dt.timedelta(minutes=60), 2)
+        self.run_minutes(T0 + dt.timedelta(minutes=30), 2)
         self.assertEqual(self.ha.calls, [("set_value", 2)])
         self.assertEqual(self.events("saving carried on"), [{"after": "write"}])
 
@@ -386,7 +446,7 @@ class TestSaving(unittest.TestCase):
         self.put(*a_plan(T0 - dt.timedelta(minutes=40), [(1, 0.0)] + [(1, 2.0)] * 4))
         self.ha.fail = True
         self.run_minutes(T0, 150)
-        self.assertEqual(self.record.conn.execute("SELECT count(*) FROM write").fetchone()[0], 3)  # 11:00, 12:00, 13:00
+        self.assertEqual(self.record.conn.execute("SELECT count(*) FROM write").fetchone()[0], 3)  # 11:30, 12:00, 13:00
         self.assertEqual(len(self.ha.notes), 1)
 
     def test_the_41st_write_is_refused_until_the_next_day(self):  # E36

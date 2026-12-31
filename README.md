@@ -436,7 +436,7 @@ Setup: `mkdir -p "<EM_DATA_DIR>/governor"`, owned by uid 1000 as for the shadow 
 
 ### Money-saving governor
 
-While it is selected, the governor sets room heating on or off and the leaving-water shift to what the newest room heating plan gives for the current hour. The plan is the one on the view "Room heating plan"; a new one is made at 20 past each hour and counts from the minute it is stored, so each hour starts on the previous plan's second hour. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
+While it is selected, the governor sets room heating on or off and the leaving-water shift to what the newest room heating plan gives for the current hour. The plan is the one on the view "Room heating plan"; a new one is made at 20 past each hour and counts from the minute it is stored. Until then the governor keeps the step of the hour before, so every step is carried out about 20 minutes later than the plan's chart shows it. If no new plan has come by half past, the governor goes on to the previous plan's step for the current hour. When it is selected or starts, it begins with the current hour's step. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
 
 Before a write it only lowers a shift to a limit, and records that:
 - the shift within −10 to +10 and the target within 25–37 °C;

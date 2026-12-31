@@ -28,7 +28,7 @@ A selector in Home Assistant SHALL choose what controls the heat pump's room hea
 
 ### Requirement: Carrying out the plan
 
-While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the newest served room heating plan gives for the current hour, and nothing else. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
+While the money-saving governor is selected, it SHALL set room heating on or off and the leaving-water shift to what the newest served room heating plan gives for the current hour, and nothing else. A plan arrives about 20 minutes into its hour: until it does, and at most until half past, the governor SHALL keep the step of the hour before if it was carrying that step out; when it is selected or starts, it begins with the current hour's step. It SHALL not change the plan's values by a rule of its own; only the limits at the write may lower a shift. It SHALL write only what differs from the unit's state.
 
 #### Scenario: An hour with heating on (E38)
 - **WHEN** the newest plan gives room heating on and a shift of +2 for the current hour, and room heating has been on for hours with shift 0
@@ -71,8 +71,12 @@ For 2 h after room heating came back on, the money-saving governor SHALL lower a
 When no new plan was made, the money-saving governor SHALL keep following the last plan's hours for up to 3 h after that plan was made. After that it SHALL stop writing until a plan is there again.
 
 #### Scenario: One hour without a plan (principal, 2026-12-28, item 214)
-- **WHEN** the plan for the hour from 14:00 could not be made, and the plan made at 13:20 gives room heating off from 14:00 to 15:00
-- **THEN** the governor keeps room heating off in that hour, following the plan of 13:20
+- **WHEN** room heating is on, the plan for the hour from 14:00 could not be made, and the plan made at 13:20 gives room heating off from 14:00 to 15:00
+- **THEN** the governor switches room heating off at 14:30, following the plan of 13:20, and keeps it off until the next plan arrives, or until 15:30 if none does
+
+#### Scenario: The hour's plan arrives (principal, 2026-12-31)
+- **WHEN** the plan made at 09:20 gives a shift of −1 from 09:00 and 0 from 10:00, and the plan made at 10:20 gives −1 from 10:00
+- **THEN** the shift stays at −1 throughout, and nothing is written at 10:00
 
 #### Scenario: No plan for 3 h (E40)
 - **WHEN** no plan has been made since 13:20 and it is 16:20
