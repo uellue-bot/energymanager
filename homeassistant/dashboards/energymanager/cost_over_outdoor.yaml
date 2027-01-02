@@ -1,0 +1,52 @@
+type: custom:plotly-graph
+title: Net electricity cost per week over outdoor temperature
+raw_plotly_config: true
+layout:
+  height: 480
+  margin: {l: 60, r: 20, t: 10, b: 50}
+  legend: {orientation: h, x: 0, y: 1.08}
+  showlegend: true
+  xaxis:
+    type: linear
+    title:
+      text: Mean outdoor temperature of the week (°C)
+  yaxis:
+    title:
+      text: Net cost per week (€)
+entities:
+  - entity: ""
+    name: Baseline (actual)
+    type: scatter
+    mode: markers
+    customdata: >-
+      $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+      .filter(w => w.strategy === "baseline" && w.result === "actual")
+    x: $ex getFromConfig("entities.0.customdata").map(w => w.temperature_c)
+    y: $ex getFromConfig("entities.0.customdata").map(w => w.cost_eur)
+    hovertemplate: |-
+      <b>%{customdata.week}</b> (from %{customdata.start})<br>
+      Cost: %{y:.2f} €, mean temperature %{x:.1f} °C<br>
+      Solar spill: %{customdata.spill_eur:.2f} € (%{customdata.spill_kwh} kWh)<br>
+      Load %{customdata.load_kwh} kWh, import %{customdata.import_kwh} kWh, feed-in %{customdata.feed_kwh} kWh
+      <extra></extra>
+  # Weeks from 19 Dec 2026 on: the control changed, the baseline is frozen before them
+  # (principal, 2026-12-20); diamond: with research governor days.
+  - entity: ""
+    name: After the baseline (control in the label)
+    type: scatter
+    mode: markers
+    # customdata first: the card evaluates the keys in order
+    customdata: >-
+      $ex (hass.states["sensor.forecast_archive_control_strategies"]?.attributes.weeks ?? [])
+      .filter(w => w.strategy === "changed")
+    marker:
+      size: 11
+      color: "#fb8c00"
+      symbol: >-
+        $ex getFromConfig("entities.1.customdata").map(w => w.control?.includes("governor") ? "diamond" : "square")
+    x: $ex getFromConfig("entities.1.customdata").map(w => w.temperature_c)
+    y: $ex getFromConfig("entities.1.customdata").map(w => w.cost_eur)
+    hovertemplate: |-
+      <b>%{customdata.week}</b> (from %{customdata.start}), %{customdata.control}<br>
+      Cost: %{y:.2f} €, mean temperature %{x:.1f} °C<extra></extra>
+

@@ -28,6 +28,7 @@ import shadow  # noqa: F401  (puts tools/house_model on the path)
 import extract_inputs
 import house
 import unit
+import unit_model
 
 UTC = dt.timezone.utc
 TZ = shadow.TZ
@@ -340,13 +341,17 @@ def compute(ha, archive, unit_figures, now, p, k, wind, plans=None, governor=Non
     run_list = [{"start": shadow.iso(dt.datetime.fromtimestamp(t[a], UTC)), "hours": round((b - a) * unit.STEP_H, 2),
                  "cause": causes.get(a), "ongoing": b == t.size} for a, b in all_runs]
     # reference curves over outdoor temperature at the period's mean leaving water
+    _, plan_unit, _ = unit_model.load(unit_model.FIGURES)
     lws = [r["leaving_water_c"] for r in days if r["leaving_water_c"] is not None]
     lw_ref = float(np.mean(lws)) if lws else 30.0
     grid_c = np.arange(-10.0, 16.0)
     curves = {"leaving_water_c": round(lw_ref, 1), "outdoor_c": grid_c.tolist(),
               "full_load": [nullable(v) for v in data_book(FULL_LOAD_35, grid_c, lw_ref)],
               "part_load": [nullable(v) for v in data_book(PART_LOAD_35, grid_c, lw_ref)],
-              "model": np.round(np.asarray(house.cop(p["ETA"], lw_ref, grid_c)), 2).tolist()}
+              # the unit model the plan uses (principal, 2027-01-02): steady running at its
+              # lowest output, which is where the unit runs in most of the season
+              "model": np.round(np.asarray(unit_model.cop(plan_unit, lw_ref, grid_c, unit_model.q_min(plan_unit, grid_c))),
+                                2).tolist()}
     return {"made_at": shadow.iso(now), "first_day": days[0]["date"] if days else None, "days": days,
             "after_start": bins, "steady_ratio": None if steady_ratio is None else round(steady_ratio, 3),
             "room_starts": len(room_starts),

@@ -265,7 +265,7 @@ docker compose run --rm --no-deps -v "$PWD:/repo:ro" collector python3 -B -m uni
 
 ## Comparing control strategies
 
-The dashboard's view "Control strategies" answers one question: does a way of running the heat pump cost less than another? A way of running it is called a *control strategy*. The *baseline* is the strategy in use since January 2025: a fixed daily schedule for the heating curve and the hot-water tank (requirements S4). Later strategies come from the project's optimizer. The difficulty is that the weather never repeats. A cold, dull week costs more than a mild, sunny one, whatever the strategy. The view therefore compares each week with what the baseline would have cost *under that week's weather*.
+The two cost charts on the dashboard's view "Efficiency" answer one question: does a way of running the heat pump cost less than another? A way of running it is called a *control strategy*. The *baseline* is the strategy in use since January 2025: a fixed daily schedule for the heating curve and the hot-water tank (requirements S4). Later strategies come from the project's optimizer. The difficulty is that the weather never repeats. A cold, dull week costs more than a mild, sunny one, whatever the strategy. The view therefore compares each week with what the baseline would have cost *under that week's weather*.
 
 The method is a first try: it may still change after it has been used on real comparisons. Requirements: `design/requirements.md`, S4, examples E20 to E22.
 
@@ -274,7 +274,7 @@ The method is a first try: it may still change after it has been used on real co
 - **Net electricity cost per week**: grid import × grid price − feed-in × feed-in tariff, what the household actually pays for energy. The prices are settings (`EM_GRID_PRICE_EUR_PER_KWH` and `EM_FEED_IN_PRICE_EUR_PER_KWH` in `.env`), now 0.30 and 0.08 €/kWh. Fixed charges, such as the meter fee, are left out: no strategy changes them. The net cost can be negative in summer, when feed-in earns more than import costs.
 - **Cost, not energy**, because cost is what the optimizer is to lower. A strategy may use *more* energy and still save. Example: heat the hot-water tank with its electric heater from cheap solar power to well above its usual 54 °C, and heat the house from the tank at night; the heat pump takes heat for the house from the tank first while the tank is above 55 °C. Counting kWh would call that a loss.
 - **Weeks, not days**, because a good strategy moves consumption in time (for example, warming the house in a sunny afternoon so that it needs less heat at night), often across midnight. Over a week, that evens out. Months would even it out too, but give only about 23 points since January 2025, too few to fit and check a model, and a month mixes very different weather.
-- **Solar spill per week**, shown in its own plot. For each day, take the smaller of the day's grid import and feed-in, and add these up over the week. If a day had both, the battery was full at some point and power went to the grid at 0.08 €/kWh, while other power was bought at 0.30 €/kWh, mostly at night. The battery easily covers the household's base load at night (100–200 W), so night-time import is mostly the heat pump's. A better strategy could in principle have run the heat pump while power was going to the grid, saving the difference of about 0.22 €/kWh. The spill is a diagnostic and is not part of the model. It matters most in February and March.
+- **Solar spill per week**, shown when hovering over a week. For each day, take the smaller of the day's grid import and feed-in, and add these up over the week. If a day had both, the battery was full at some point and power went to the grid at 0.08 €/kWh, while other power was bought at 0.30 €/kWh, mostly at night. The battery easily covers the household's base load at night (100–200 W), so night-time import is mostly the heat pump's. A better strategy could in principle have run the heat pump while power was going to the grid, saving the difference of about 0.22 €/kWh. The spill is a diagnostic and is not part of the model. It matters most in February and March.
 
 The energy figures come from the inverter's daily logs (household load, grid import, feed-in, PV yield) from January 2025; the outdoor temperature from Open-Meteo's history, hourly, averaged per day. Electric-vehicle charging is not recorded separately and adds noise: it is a household decision, not part of any strategy.
 
@@ -329,7 +329,7 @@ In short: a strategy has to save clearly more than about 13 € in a single heat
 
 ## Solar headroom
 
-The card "Solar headroom, next 48 h" on the overview answers: when can the washing machine, the dishwasher, the oven's self-cleaning or vehicle charging run without buying power from the grid? There is one green bar per quarter hour. Each shows the *solar headroom* of the hour that starts there: the extra energy, in kWh, that can be used in that hour without more grid import anywhere in the next 48 h. Energy in one hour is the same number as the mean power in kW, so a bar of 2 means about 2 kW for that hour.
+The chart "Solar power and solar headroom" on the view "Heating" answers: when can the washing machine, the dishwasher, the oven's self-cleaning or vehicle charging run without buying power from the grid? There is one green bar per quarter hour. Each shows the *solar headroom* of the hour that starts there: the extra energy, in kWh, that can be used in that hour without more grid import anywhere in the next 48 h. Energy in one hour is the same number as the mean power in kW, so a bar of 2 means about 2 kW for that hour.
 
 To use it: pick a start where the bar is at least what the appliance uses in an hour (look it up on the appliance or measure it once). Bars overlap and draw on the same surplus, so the headrooms of two hours do not add up: for two appliances, or a longer run, take the lower of the bars an hour apart and treat it as shared. Requirements: `design/requirements.md`, S5, examples E23 to E26.
 
@@ -356,13 +356,18 @@ The headroom of an hour is then found by trying: add extra consumption to that h
 
 ## Room heating plan (shadow)
 
-The dashboard's view "Room heating plan" shows, every hour, what an optimizer would do with the room heating over the next 48 h, and what it expects that to cost and save against the regular operation (the unit's heating curve and daily shift schedule, always on). It is advice only: nothing is switched, and the heat pump runs as before. The aim is to collect real plans next to what ran, to decide whether the optimizer is worth it (requirements S3, example E16).
+The dashboard's view "Heating" shows, every hour, what an optimizer would do with the room heating over the next 48 h, and what it expects that to cost and save against the regular operation (the unit's heating curve and daily shift schedule, always on). The shadow service itself switches nothing: the plan is advice, unless the money-saving governor is selected, which carries it out (below, "Money-saving governor"; requirements S3, example E16).
 
-The view has a line with the expected cost and saving, then three charts, each 24 h back and 48 h ahead:
+On top the view says who controls room heating, how often the governor wrote to the unit today, and what the plan expects to cost and save; then come the comfort vote and the selector of who controls. Below are six charts on one time axis, 24 h back and 48 h ahead, so that they can be compared. Behind "now", a plan's line shows for each hour the first hour of the plan made for it.
 
-1. **Inputs:** the outdoor temperature and the PV forecast the plan was made on, and both measured: PV by the inverter, the outdoor temperature by the heat pump's own sensor, which reads about 0.6 K warmer than Open-Meteo's on average.
-2. **Leaving water:** the regular leaving water (grey), the plan's target (purple), and bars for the difference: red where the plan runs warmer, blue where cooler, brown where it would switch room heating off. Behind "now", each hour shows the first hour of the plan made then, and the measured leaving water (black), which also shows the tank heating's peaks.
-3. **Dining room:** the house model's value for the dining room thermometer under the plan and under the regular operation, the comfort edge (1 K lower at night), and the thermometer. The thin dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than in regular operation in that weather (hours after room heating went off, or heating with a low shift) and raised while it is warmer, by 0.2 K for each kelvin of floor temperature.
+1. **Solar power and solar headroom:** the PV forecast the plan was made on, the PV measured by the inverter, and the solar headroom ahead (section "Solar headroom").
+2. **Heat pump power:** the electricity the plan expects for room heating, what the unit's own control would take, and the measured hourly means for room heating and for tank heating. The heat pump's power is the smallest of the three household phase powers.
+3. **Leaving water:** the target the unit is given (the heating curve plus the planned shift, within the unit's 25–37 °C), the water the plan's unit model expects for it (dotted; at low targets the unit holds the water a few degrees above the target), and the measured leaving water, which also shows the tank heating's peaks. Brown bars are hours the plan switches room heating off.
+4. **Shift:** the planned shift against the heating curve, the unit's own daily schedule, and the shift set at the unit.
+5. **Dining room:** the house model's value for the dining room thermometer under the plan and, ahead, under the unit's own control; the comfort edge (1 K lower at night); and the thermometer. The dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than usual in that weather (hours after room heating went off, or heating with a low shift) and raised while it is warmer, by 0.2 K for each kelvin of floor temperature. The orange line is the same for the past hours, from the thermometer and the floor temperature the house model estimates.
+6. **Hot-water tank:** the measured tank temperature. The plan does not cover the tank.
+
+At the bottom, the **comfort map** shows how well the felt temperature predicts the votes: one dot per comfort vote, at the dining room's reading and at how much warmer the floor was than usual for the weather, coloured by the vote. On the green line the felt temperature is at the comfort edge (dashed: the night's edge); left of it, it is below. If the felt temperature predicts comfort, cool votes lie left of the line and neutral ones right of it. The map starts with the votes of the week before 2027-01-02 and keeps every vote from then on.
 
 ### How it is computed
 
@@ -383,24 +388,23 @@ Create the service's folder, writable by the container's user (uid 1000): `mkdir
 
 ## Heat pump efficiency
 
-The view "Heat pump efficiency" shows how efficiently the heat pump heats the rooms, and what a compressor start costs. The shadow service computes it once a day for the last three weeks.
+The view "Efficiency" shows how efficiently the heat pump heats the rooms, and below that what the household's electricity costs per week ("Comparing control strategies"). The shadow service computes the efficiency once a day for the last three weeks.
 
-- **COP per day over outdoor temperature:** the heat for space heating from the unit's panel over the electricity measured by the phase powers, one point per day, coloured by the day's short stops. Next to it the panel's own COP, the data book's COP at full load (−7 to 7 °C) and at part load (−7 to 12 °C; the data book has no points outside), and the model's COP (ETA × Carnot), at the period's mean leaving water.
-- **COP after a start of room heating,** relative to steady running, by minutes since the start; the summary line gives the extra electricity per start.
-- **Compressor starts per day,** by cause: cycling (room heating on its own), the first start after room heating was switched back on, for tank heating, and while room heating was off without tank heating. A start follows at least 20 minutes off. Shorter pauses are counted as short stops, a line of their own on the right axis: on mild days the unit, running at its lowest power of about 0.7 kW, stops for 5–15 minutes dozens of times a day (75 times on 15 December 2026). On cold days some short stops may be defrosts.
-- **Plan against measurement,** for the last 7 days: for each hour the leaving water the plan made for that hour expected, and the mean measured while the compressor ran for room heating, with the hour's short stops. Filled markers are hours in which the money-saving governor carried out the plan; the line above the chart sums these hours up (leaving water, electricity, minutes room heating was on or off against the plan, short stops). Until 2026-12-31 a step took effect about 20 minutes into its hour, which shows as a difference in the first hour after a change. Where the measurement stays away from the plan, the unit model needs correcting; the governor does not react to it.
-- **Run lengths:** one point per run of the compressor, at its start, with its length on a log scale and coloured by the cause of its start. An open circle is a run that began before the period or was still going at its end. Cycling would show as many short runs. Switching between room and tank heating does not stop the compressor and is no start.
+- **COP per day over outdoor temperature:** the panel's own COP, heat for space heating over the panel's electricity, one point per day, coloured by the day's short stops (pauses of the compressor under 20 minutes: on mild days the unit, running at its lowest power of about 0.7 kW, stops for 5–15 minutes dozens of times a day). Next to it the data book's COP at full load (−7 to 7 °C) and at part load (−7 to 12 °C; the data book has no points outside), and the COP of the unit model the plan uses, for steady running at its lowest output, all at the period's mean leaving water.
+- **COP per day and per week over time,** with the day's mean outdoor temperature on the right axis. A week runs from Monday to Sunday and counts the days with a panel reading. A day without a panel reading shows, as an open marker, the COP with the electricity measured by the phase powers.
+
+The service also computes, and serves at `/heat-pump-efficiency`, figures the view no longer shows: the COP after a start of room heating, the compressor's starts per day by cause, the length of each run, and each hour's plan against the measurement (leaving water, electricity, short stops).
 
 The heat comes only from the panel: daily figures for space heating, read from photos of its week chart into `<EM_DATA_DIR>/unit/unit-panel-figures.csv` (rows with `resolution` = `day`; rows noted "partial" are left out). Photograph it at least weekly, since the chart keeps only this week and last. A notification reminds you on Sunday at 19:00, and every evening once the newest complete day is more than 7 days old. Days of a governor test are marked with their operating point (a diamond with a label).
 
 How far to trust it:
 - **Data book:** the points are at 35 °C leaving water and are moved to the actual one by the ratio of Carnot COPs. The part-load points are for another indoor unit of the same outdoor unit, and Daikin declares no loss from cycling there (`design/research/heat-pump-model.md`).
-- **After a start,** the heat is estimated by the house model, K × (leaving water − floor). Heat that first warms the water in the pipes is not counted, so the cost per start is an upper estimate. With few starts it has wide error bars.
-- **The model's COP** uses a provisional ETA until the re-test from 2026-12-19.
+- **The panel's figures** are whole kilowatt-hours per day: on a mild day with 7 kWh of electricity, the COP is uncertain by about 7 %. A week's COP evens that out.
+- **The unit model's COP** is fitted on this unit's record (`tools/house_model/house_fit_refit.toml`) and is for steady running; a day with many short stops lies below it.
 
 ## Heat pump governor
 
-The governor writes to the heat pump: it puts room heating into operating points the record lacks, so that their efficiency can be measured. It is the only part of the project that writes to a device. What controls the heat pump is chosen on the view "Room heating plan", card "Heat pump control":
+The governor writes to the heat pump: it puts room heating into operating points the record lacks, so that their efficiency can be measured. It is the only part of the project that writes to a device. What controls the heat pump is chosen on the view "Heating", with "Room heating controlled by":
 
 - **Unit's own control:** selecting it switches room heating on and sets the shift to 0; after that nothing is written, and the unit runs its heating curve and daily shift schedule. This is the setting after installation.
 - **Research governor:** on mild days it runs tests, one local day each.
@@ -437,7 +441,7 @@ Setup: `mkdir -p "<EM_DATA_DIR>/governor"`, owned by uid 1000 as for the shadow 
 
 ### Money-saving governor
 
-While it is selected, the governor sets room heating on or off and the leaving-water shift to what the room heating plan for the current hour gives. The plan is the one on the view "Room heating plan": the plan for an hour is made 10 minutes before that hour, and the governor carries out its first step from the full hour on, so the unit changes when the chart shows it. If an hour's plan is missing or comes late, the governor follows the newest plan before it until it is there. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
+While it is selected, the governor sets room heating on or off and the leaving-water shift to what the room heating plan for the current hour gives. The plan is the one on the view "Heating": the plan for an hour is made 10 minutes before that hour, and the governor carries out its first step from the full hour on, so the unit changes when the chart shows it. If an hour's plan is missing or comes late, the governor follows the newest plan before it until it is there. The governor adds nothing of its own: expect room heating off for long stretches and the house at the comfort edge.
 
 Before a write it only lowers a shift to a limit, and records that:
 - the shift within −10 to +10 and the target within 25–37 °C;
@@ -459,11 +463,11 @@ sqlite3 <EM_DATA_DIR>/governor/governor.sqlite \
 sqlite3 <EM_DATA_DIR>/governor/governor.sqlite "SELECT * FROM write ORDER BY rowid DESC LIMIT 20"
 ```
 
-The efficiency view and the room heating plan's view name its days "money-saving governor" with the hours it controlled.
+The views "Efficiency" and "Heating" name its days "money-saving governor" with the hours it controlled.
 
 ## Comfort votes
 
-How warm the house feels does not follow the room temperature alone: with floor heating, the warm floor counts too, and after a change of weather the walls lag behind. To find out how, the overview's second card asks "How warm does the house feel?" with five buttons: cool (−2), slightly cool (−1), neutral (0), slightly warm (+1), warm (+2), the middle of the thermal sensation scale used in comfort research (ASHRAE 55, ISO 10551).
+How warm the house feels does not follow the room temperature alone: with floor heating, the warm floor counts too, and after a change of weather the walls lag behind. To find out how, the view "Heating" asks near its top "How warm does the house feel?" with five buttons: cool (−2), slightly cool (−1), neutral (0), slightly warm (+1), warm (+2), the middle of the thermal sensation scale used in comfort research (ASHRAE 55, ISO 10551).
 
 - **When to vote:** whenever you notice how warm or cool the house is, especially in the days after the weather has turned much warmer or colder. A vote counts for the house as a whole.
 - **Select, then it is recorded:** a tap selects a vote, and the button shows a check mark. Tapping it again cancels it; tapping another button changes it. One minute after the last tap, the selected vote is recorded with the time of that tap, and the line below says "✓ Recorded". The minute runs in Home Assistant, so closing the app does not stop it, and it survives a restart.

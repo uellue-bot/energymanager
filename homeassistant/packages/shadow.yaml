@@ -1,9 +1,12 @@
 # The room-heating plan in shadow (requirements S3, example E16; change
-# shadow-room-heating-plan): advice only, nothing is switched. State = the plan's
+# shadow-room-heating-plan): the shadow service switches nothing; the money-saving
+# governor carries the plan out while it is selected. State = the plan's
 # expected saving against the regular operation, in €, over the hours the plan is made
 # for (`hours`); the first 48 hourly steps in `steps`, the first hour of each plan of
-# the last 24 h in `past`, totals in `plan`
-# and `regular`; without a plan, the reason in `missing`. Not recorded (see
+# the last 24 h in `past`, with what was measured in that hour, totals in `plan`
+# and `regular`; the comfort votes for the map in `votes`, the figures of its line in
+# `comfort`; the governor's writes of the day in `writes_today`; without a plan, the
+# reason in `missing`. Not recorded (see
 # recorder.yaml): the shadow service keeps its own record.
 rest:
   - resource: http://127.0.0.1:8767/room-heating-plan
@@ -27,6 +30,9 @@ rest:
           - estimate
           - governor_tests
           - governor_steps
+          - writes_today
+          - votes
+          - comfort
 
   # The heat pump's efficiency (change heat-pump-efficiency): daily COP measured against the
   # data book and the model, compressor starts and what one costs. State = the number of

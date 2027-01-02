@@ -70,6 +70,15 @@ CREATE TABLE IF NOT EXISTS plan (
     missing TEXT,             -- why no plan was made, else NULL
     payload TEXT              -- the plan as JSON (see payload()), NULL without a plan
 );
+-- the comfort votes with what was measured and estimated at their time (votes()), for the
+-- comfort map; a row once written is never changed
+CREATE TABLE IF NOT EXISTS vote (
+    voted_at TEXT PRIMARY KEY,  -- UTC, ISO 8601
+    vote INTEGER NOT NULL,      -- -2 cool to +2 warm
+    dining_c REAL NOT NULL,     -- the dining room thermometer
+    floor_c REAL NOT NULL,      -- the ground floor's top layer, estimated with the house model
+    outdoor_c REAL NOT NULL
+);
 """
 
 
@@ -186,7 +195,60 @@ def record(ha, archive, start, wind, now=None):
     except ValueError:
         raise plan.Missing("heat pump power, household load or leaving water: no reading in the last days")
     d["t"] = t
+    d["heat_pump"] = np.clip(inputs.bridged(col["proxy_w"]), 0, None) / 1000  # tank heating included
     return d, np.stack([arr("dining"), arr("corridor")], axis=1)
+
+
+def hourly_mean(values):
+    """The mean of each whole hour of 5-minute values; None for an hour without a value."""
+    rows = np.asarray(values, float).reshape(-1, unit.PER_HOUR)
+    return [float(np.mean(r[np.isfinite(r)])) if np.isfinite(r).any() else None for r in rows]
+
+
+def recent(d, y, xs, cfg, start):
+    """What was measured in each of the PAST_HOURS hours before start, for the charts
+    (principal, 2027-01-02): the heat pump's power for room heating and for tank heating
+    (kW), and the felt temperature: the dining room's reading with the estimated floor, as
+    the comfort term takes the plan's (costs.felt). A plan is made ten minutes before start:
+    the newest hour's last power steps then hold the last full one, and the next plan has
+    the hour whole."""
+    n = PAST_HOURS * unit.PER_HOUR
+    felt = costs.felt(y[-n:, 0], xs[-n:, 0], d["outdoor"][-n:], cfg)
+    room, all_of_it = d["space_heating"][-n:], d["heat_pump"][-n:]
+    cols = [hourly_mean(v) for v in (room, all_of_it - room, felt)]
+    first = start - dt.timedelta(hours=n // unit.PER_HOUR)
+    return [{"start": iso(first + dt.timedelta(hours=h)), "room_kw": r2(cols[0][h]), "tank_kw": r2(cols[1][h]),
+             "felt_c": r2(cols[2][h])} for h in range(n // unit.PER_HOUR)]
+
+
+VOTE = "sensor.comfort_vote"
+
+
+def votes(ha, d, y, xs):
+    """The comfort votes within the hours the estimate xs covers, each with the dining room's
+    last reading of the hour before it, the estimated floor and the outdoor temperature at
+    its time: (voted at, vote, dining room °C, floor °C, outdoor °C)."""
+    first = d["t"].size - xs.shape[0]
+    rows = ha.execute("SELECT s.state, a.shared_attrs FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id"
+                      " LEFT JOIN state_attributes a ON s.attributes_id = a.attributes_id"
+                      " WHERE m.entity_id = ? AND s.last_updated_ts >= ? ORDER BY s.last_updated_ts",
+                      (VOTE, float(d["t"][first]))).fetchall()
+    out = {}
+    for state, attrs in rows:
+        try:
+            at = dt.datetime.fromisoformat(json.loads(attrs or "{}")["voted_at"]).astimezone(UTC)
+            vote = int(state)
+        except (KeyError, TypeError, ValueError):  # unknown, unavailable, or no time of the tap
+            continue
+        i = int((at.timestamp() - d["t"][0]) // STEP)
+        if not first <= i < d["t"].size:
+            continue
+        read = np.flatnonzero(np.isfinite(y[max(first, i - unit.PER_HOUR):i + 1, 0]))
+        if read.size:
+            dining = float(y[max(first, i - unit.PER_HOUR) + read[-1], 0])
+            out[iso(at)] = (iso(at), vote, round(dining, 2), round(float(xs[i - first, 0]), 2),
+                            round(float(d["outdoor"][i]), 2))
+    return list(out.values())
 
 
 # --- state estimate ------------------------------------------------------------------------
@@ -302,12 +364,21 @@ class Shadow:
         # with the refitted unit model both curves are the modelled water, else the targets
         regular_lw = (self.target_hourly(fc, state, {"on": np.ones(self.hours), "shift": regular_shift})
                       if self.u else None)
+        try:  # for the charts only: a failure here must not cost the plan
+            measured = recent(d, y, xs, self.cfg, start)
+            # the votes of the whole record, so that the map starts with a week of them: the
+            # estimate run from the record's start, without its first day (it starts from a guess)
+            voted = votes(ha, d, y, estimate(self.p, d, y, 0, self.measured_heat(d))[24 * unit.PER_HOUR:])
+        except Exception:
+            print(f"{iso(now)} the measured hours and votes for the charts failed:\n{traceback.format_exc()}", flush=True)
+            measured, voted = [], []
         return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
                        {"floor_c": float(house.floor_temperature(xs[-1])),  # for the governor's limit at the write
                         "dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
                         "corridor_model_c": float(obs[1]),
                         "corridor_measured_c": float(y[np.flatnonzero(np.isfinite(y[:, 1]))[-1], 1])
-                        if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0], regular_lw=regular_lw)
+                        if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0], regular_lw=regular_lw,
+                       recent=measured, votes=voted)
 
     def target_hourly(self, fc, state, pl):
         """The plan's leaving water per hour (None while off): the target with the restart limit,
@@ -360,21 +431,27 @@ def r2(v):
 
 
 STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_water_c", "regular_leaving_water_c",
-             "dining_c", "regular_dining_c", "felt_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh")
+             "dining_c", "regular_dining_c", "felt_c", "edge_c", "hp_kwh", "regular_hp_kwh", "import_kwh", "regular_import_kwh",
+             "target_c")
 
 
 def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_now, on_before=1.0,
-            regular_lw=None):
+            regular_lw=None, recent=(), votes=()):
     """The stored plan: its hourly steps, and the cost of plan and regular operation over all
-    of them (hours says how many; served() shows the first 48)."""
+    of them (hours says how many; served() shows the first 48). recent: the measured hours
+    before it (recent()); votes: the comfort votes of the last days (votes()), which
+    run_once() moves to their own table."""
     if regular_lw is None:
         regular_lw = np.asarray(unit.target(fc.outdoor, regular_shift, cfg["limits"]))
+    # the target the unit is given: the heating curve with the plan's shift, within the unit's limits
+    target = np.asarray(unit.target(np.asarray(fc.outdoor), np.asarray(pl["shift"]), cfg["limits"]))
     steps, hours = [], len(pl["on"])
     for h in range(hours):
         hour = start + dt.timedelta(hours=h)
         steps.append({"start": iso(hour), "outdoor_c": r2(fc.outdoor[h]), "pv_kw": r2(fc.pv_kw[h]),
                       "on": int(pl["on"][h]), "shift_k": r2(pl["shift"][h]), "regular_shift_k": r2(regular_shift[h]),
                       "leaving_water_c": r2(planned_lw[h]), "regular_leaving_water_c": r2(regular_lw[h]),
+                      "target_c": r2(target[h]) if pl["on"][h] else None,
                       "dining_c": r2(pl["dining"][h]), "regular_dining_c": r2(reg["dining"][h]),
                       "felt_c": r2(pl["felt"][h]),  # what the comfort term compares with the edge
                       "edge_c": r2(costs.edge(hour.astimezone(TZ), cfg)),
@@ -386,7 +463,8 @@ def payload(start, now, fc, pl, reg, regular_shift, planned_lw, cfg, estimate_no
                        "above_warm_h": int(r["above_warm_h"])}
     return {"start": iso(start), "made_at": iso(now), "hours": hours, "steps": steps,
             "plan": total(pl) | {"restarts": unit.restarts(np.r_[on_before, pl["on"]]), "off_h": int(hours - pl["on"].sum())},
-            "regular": total(reg), "estimate": {k: r2(v) for k, v in estimate_now.items()}}
+            "regular": total(reg), "estimate": {k: r2(v) for k, v in estimate_now.items()},
+            "recent": list(recent), "votes": [list(v) for v in votes]}
 
 
 # --- record and endpoint -----------------------------------------------------------------------
@@ -424,8 +502,50 @@ def served(conn, now):
         s = iso(hour)
         past.append(json.loads(rows[s])["steps"][0] if rows.get(s) else
                     {"start": s, **{k: None for k in STEP_KEYS}, "edge_c": costs.edge(hour.astimezone(TZ), cfg)})
+    # what was measured in the hours before the plan (recent()), next to each hour's plan
+    measured = {r["start"]: r for r in out.pop("recent", None) or []}
+    for step in past:
+        r = measured.get(step["start"], {})
+        step.update(room_kw_measured=r.get("room_kw"), tank_kw_measured=r.get("tank_kw"),
+                    felt_measured_c=r.get("felt_c"))
     out["past"] = past
+    try:
+        out.update(comfort_map(conn, cfg))
+    except Exception as e:  # the map must not cost the plan's charts
+        out.update(votes=[], comfort=None, votes_missing=f"{type(e).__name__}: {e}")
     return out
+
+
+def comfort_map(conn, cfg):
+    """The comfort votes for the map (principal, 2027-01-02): each with the dining room's
+    reading, how much warmer the floor was than usual for the weather, and the felt
+    temperature and comfort edge as the comfort term has them today; and the figures of the
+    line on which the felt temperature is at the edge."""
+    c = cfg["comfort"]
+    try:
+        rows = conn.execute("SELECT voted_at, vote, dining_c, floor_c, outdoor_c FROM vote WHERE dining_c IS NOT NULL"
+                            " AND floor_c IS NOT NULL AND outdoor_c IS NOT NULL ORDER BY voted_at").fetchall()
+    except sqlite3.OperationalError:  # a record from before the table, opened read-only
+        rows = []
+    return {"votes": [{"at": at, "vote": vote, "dining_c": dining,
+                       "floor_rel_k": r2(floor - dining - float(costs.usual_floor_gap(outdoor, cfg))),
+                       "felt_c": r2(float(costs.felt(dining, floor, outdoor, cfg))),
+                       "edge_c": costs.edge(utc(at).astimezone(TZ), cfg)}
+                      for at, vote, dining, floor, outdoor in rows],
+            "comfort": {"floor_weight": c.get("floor_weight", 0.0), "edge_c": c["edge_c"],
+                        "night_edge_c": c["edge_c"] - c["night_offset_k"]}}
+
+
+def writes_today(path, day):
+    """How often the governor wrote to the unit on the local day, from its record; None
+    without a record."""
+    if not path or not Path(path).exists():
+        return None
+    conn = ro(path)
+    try:
+        return conn.execute("SELECT count(*) FROM write WHERE day = ?", (day.isoformat(),)).fetchone()[0]
+    finally:
+        conn.close()
 
 
 def governor_tests(path):
@@ -578,6 +698,10 @@ def make_handler(db_path, clock=lambda: dt.datetime.now(UTC), unit_figures=None,
                 except Exception as e:
                     out["governor_tests"] = {"unreadable": f"{type(e).__name__}: {e}"}
                     out["governor_steps"] = []
+                try:
+                    out["writes_today"] = writes_today(governor_db, clock().astimezone(TZ).date())
+                except Exception:
+                    out["writes_today"] = None
                 body = json.dumps(out).encode()
             except Exception as e:  # the sensor shows the reason instead of turning unavailable
                 body = json.dumps({"missing": f"the shadow record cannot be read: {type(e).__name__}: {e}",
@@ -619,7 +743,13 @@ def run_once(shadow, env, now):
         try:
             sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
             result = shadow.make(*sources, start, now, previous=previous_plan(conn, start))
+            voted = result.pop("votes", None) or []  # they go to their own table, not into every plan
             store(conn, start, now, result=result)
+            try:  # after the plan is stored: for the comfort map only
+                with conn:
+                    conn.executemany("INSERT OR IGNORE INTO vote VALUES (?, ?, ?, ?, ?)", voted)
+            except Exception:
+                print(f"{iso(now)} the comfort votes were not stored:\n{traceback.format_exc()}", flush=True)
             s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
             print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over {result.get('hours', plan.HOURS)} h,"
                   f" regular {result['regular']['cost_eur']['total']:.2f} € ({s:+.2f}), {time.monotonic() - t:.0f} s",

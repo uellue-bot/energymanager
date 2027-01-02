@@ -1,0 +1,33 @@
+type: markdown
+content: |-
+  {% set s = 'sensor.forecast_archive_control_strategies' %}
+  {% set m = state_attr(s, 'model') %}
+  {% set p = state_attr(s, 'prices') %}
+  **How to read this (a first try).** Net cost = grid import ×
+  {{ p.grid_eur_per_kwh if p else '?' }} €/kWh − feed-in ×
+  {{ p.feed_in_eur_per_kwh if p else '?' }} €/kWh. The expected cost is what the
+  baseline would have cost under the week's weather: grid import and feed-in are
+  fitted on the baseline weeks against heating degree days, PV yield and their
+  product, then
+  priced. The saving is expected − actual. Each week's whiskers mark ± two
+  out-of-sample errors of its group: inside or outside the heating season.
+  Details: README, "Comparing control strategies".
+  {% if m %}
+  Model: {{ m.baseline_weeks }} baseline weeks, degree days below
+  {{ m.base_temperature_c }} °C (fitted), lag-1 autocorrelation of the errors
+  {{ m.lag1_autocorrelation if m.lag1_autocorrelation is not none else 'not available' }}.
+  R² {{ m.r2_cost }}, which the easy weeks without heating make look better than
+  the heating season is; the error per week inside and outside the heating season
+  (weeks in which the heat pump heated; where unknown, weeks colder than
+  {{ m.base_temperature_c }} °C) is the honest figure:
+
+  | Weeks | Number | Error in sample | Error out of sample (each quarter of a year left out of the fit in turn) |
+  |---|---|---|---|
+  {% for name, s in (m.periods or {}).items() -%}
+  | {{ 'Heating season' if name == 'heating' else 'Outside the heating season' }} | {{ s.weeks }} | {{ s.rms_eur ~ ' €' if s.rms_eur is not none else '–' }} | {{ s.rms_out_of_sample_eur ~ ' €' if s.rms_out_of_sample_eur is not none else '–' }} |
+  {% endfor %}
+  {% endif %}
+
+  Temperature: [Weather data by Open-Meteo.com](https://open-meteo.com/)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), daily means of the
+  hourly values. Energy: the inverter's daily logs.

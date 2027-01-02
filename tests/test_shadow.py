@@ -512,3 +512,153 @@ class GovernorMarks(unittest.TestCase):  # change research-governor: test days o
             path.write_text("period_start,resolution,heating_produced_kwh,heating_consumed_kwh,note\n"
                             "2026-12-17,day,46,12,\n2026-12-18,day,43,10,\n2026-12-19,day,11,2,partial\n")
             self.assertEqual(shadow.newest_panel_day(str(path)), "2026-12-18")
+
+
+@unittest.skipUnless(HAVE_JAX, "the modelling stack (jax) is not installed")
+class Charts(unittest.TestCase):  # the dashboard's rework (principal, 2027-01-02)
+    def record(self, hours=72):
+        """Three days on the 5-minute grid up to START: the heat pump at 1.2 kW in the last
+        hour, of which the last half heats the tank; the dining room at 19 °C, the floor's
+        top layer at 21 °C, 5 °C outdoors."""
+        n = hours * unit.PER_HOUR
+        t = START.timestamp() - shadow.STEP * np.arange(n, 0, -1)
+        room = np.zeros(n)
+        room[-12:-6] = 1.2
+        heat_pump = room.copy()
+        heat_pump[-6:] = 1.2
+        d = {"t": t, "outdoor": np.full(n, 5.0), "space_heating": room, "heat_pump": heat_pump}
+        y = np.full((n, 2), 19.0)
+        y[-2:] = np.nan  # no reading yet in the last ten minutes
+        xs = np.tile([21.0, 19.0, 21.0, 19.0], (n, 1))
+        return d, y, xs
+
+    def test_the_measured_hours_before_a_plan(self):
+        d, y, xs = self.record()
+        cfg = shadow.config()
+        rows = shadow.recent(d, y, xs, cfg, START)
+        self.assertEqual(len(rows), 24)
+        self.assertEqual((rows[0]["start"], rows[-1]["start"]),
+                         (iso(START - dt.timedelta(hours=24)), iso(START - dt.timedelta(hours=1))))
+        self.assertEqual((rows[-1]["room_kw"], rows[-1]["tank_kw"]), (0.6, 0.6))
+        self.assertEqual((rows[0]["room_kw"], rows[0]["tank_kw"]), (0.0, 0.0))
+        # the floor 2 K above the reading, usual at 5 °C are 4.075 K: felt 0.2 x 2.075 K cooler
+        self.assertEqual(rows[-1]["felt_c"], round(19.0 - 0.2 * (4.9 - 0.165 * 5.0 - 2.0), 2))
+        y[-12:] = np.nan  # an hour without a reading: no felt temperature
+        self.assertIsNone(shadow.recent(d, y, xs, cfg, START)[-1]["felt_c"])
+
+    def test_the_measured_hours_next_to_each_hours_plan(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(shadow.SCHEMA)
+        step = {"start": iso(START), "shift_k": 1.0}
+        before = iso(START - dt.timedelta(hours=1))
+        shadow.store(conn, START, NOW, result={"start": iso(START), "steps": [step], "recent": [
+            {"start": before, "room_kw": 0.6, "tank_kw": 0.1, "felt_c": 18.9}]})
+        out = shadow.served(conn, NOW)
+        self.assertNotIn("recent", out)
+        row = next(s for s in out["past"] if s["start"] == before)
+        self.assertEqual((row["room_kw_measured"], row["tank_kw_measured"], row["felt_measured_c"]), (0.6, 0.1, 18.9))
+        self.assertIsNone(out["past"][-1]["felt_measured_c"])  # the plan's first hour is not measured yet
+        self.assertIsNone(row["shift_k"])  # no plan was stored for that hour
+
+    def recorder_with_votes(self, votes):
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE states_meta (metadata_id INT, entity_id TEXT)")
+        db.execute("CREATE TABLE state_attributes (attributes_id INT, shared_attrs TEXT)")
+        db.execute("CREATE TABLE states (metadata_id INT, state TEXT, last_updated_ts REAL, attributes_id INT)")
+        db.execute("INSERT INTO states_meta VALUES (1, 'sensor.comfort_vote')")
+        for i, (state, at, recorded) in enumerate(votes):
+            db.execute("INSERT INTO state_attributes VALUES (?, ?)", (i, json.dumps({"voted_at": at} if at else {})))
+            db.execute("INSERT INTO states VALUES (1, ?, ?, ?)", (state, recorded.timestamp(), i))
+        return db
+
+    def test_votes_with_the_reading_and_the_floor_at_their_time(self):
+        d, y, xs = self.record()
+        y[-30:-24, 0] = 18.4  # the dining room in the half hour before the vote
+        xs[-24, 0] = 20.5
+        at = START - dt.timedelta(hours=2)
+        ha = self.recorder_with_votes([
+            ("-1", at.astimezone(dt.timezone(dt.timedelta(hours=1))).isoformat(), at + dt.timedelta(minutes=1)),
+            ("-1", at.isoformat(), at + dt.timedelta(minutes=5)),                    # the same vote, a second state
+            ("unavailable", None, START - dt.timedelta(hours=1)),
+            ("1", (START - dt.timedelta(days=5)).isoformat(), START - dt.timedelta(hours=1)),  # before the estimate
+        ])
+        self.assertEqual(shadow.votes(ha, d, y, xs), [(iso(at), -1, 19.0, 20.5, 5.0)])
+        y[-24, 0] = np.nan  # no reading at the vote's step: the last one of the hour before
+        self.assertEqual(shadow.votes(ha, d, y, xs), [(iso(at), -1, 18.4, 20.5, 5.0)])
+        y[-40:-20, 0] = np.nan  # none in that hour: the vote is left out
+        self.assertEqual(shadow.votes(ha, d, y, xs), [])
+        # an estimate that starts later than the record, as in the service: the same floor,
+        # and a vote before its first step is left out
+        d, y, xs = self.record()
+        xs[-24, 0] = 20.5
+        self.assertEqual(shadow.votes(ha, d, y, xs[-30:]), [(iso(at), -1, 19.0, 20.5, 5.0)])
+        self.assertEqual(shadow.votes(ha, d, y, xs[-24:]), [(iso(at), -1, 19.0, 20.5, 5.0)])
+        self.assertEqual(shadow.votes(ha, d, y, xs[-23:]), [])
+
+    def test_votes_are_kept_once_and_served_for_the_map(self):
+        import tempfile
+        at = iso(START - dt.timedelta(hours=2))
+
+        class Made:
+            def make(self, *args, previous=None):
+                return {"start": iso(START), "steps": [{"start": iso(START)}], "votes": [[at, -1, 19.0, 21.0, 5.0]],
+                        "plan": {"cost_eur": {"total": 1.0}}, "regular": {"cost_eur": {"total": 2.0}}}
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            sqlite3.connect(env["EM_HA_DB"]).close()
+            self.assertTrue(shadow.run_once(Made(), env, START - dt.timedelta(minutes=10)))
+            self.assertTrue(shadow.run_once(Made(), env, START + dt.timedelta(minutes=50)))  # the next hour: the same vote
+            conn = sqlite3.connect(env["EM_SHADOW_DB"])
+            self.assertEqual(conn.execute("SELECT count(*) FROM vote").fetchone()[0], 1)
+            self.assertNotIn("votes", json.loads(conn.execute("SELECT payload FROM plan").fetchone()[0]))
+            out = shadow.served(conn, NOW + dt.timedelta(hours=1))
+            conn.close()
+        # the floor 2 K above the reading where 4.075 K are usual at 5 °C
+        self.assertEqual(out["votes"], [{"at": at, "vote": -1, "dining_c": 19.0, "floor_rel_k": -2.08, "felt_c": 18.59,
+                                         "edge_c": 18.2}])  # 05:00 local: the night's edge
+        self.assertEqual(out["comfort"], {"floor_weight": 0.2, "edge_c": 19.2, "night_edge_c": 18.2})
+
+        class BadVotes(Made):  # votes that cannot be stored do not cost the plan
+            def make(self, *args, previous=None):
+                return super().make() | {"votes": [["too", "short"]]}
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            sqlite3.connect(env["EM_HA_DB"]).close()
+            self.assertTrue(shadow.run_once(BadVotes(), env, START - dt.timedelta(minutes=10)))
+            conn = sqlite3.connect(env["EM_SHADOW_DB"])
+            self.assertEqual(conn.execute("SELECT missing, payload IS NOT NULL FROM plan").fetchall(), [(None, 1)])
+            conn.close()
+        old = sqlite3.connect(":memory:")  # a record from before the votes' table
+        old.execute("CREATE TABLE plan (start TEXT PRIMARY KEY, made_at TEXT, missing TEXT, payload TEXT)")
+        shadow.store(old, START, NOW, result={"start": iso(START), "steps": [{"start": iso(START)}]})
+        self.assertEqual(shadow.served(old, NOW)["votes"], [])
+
+    def test_the_target_the_unit_is_given(self):
+        hours = 4
+        fc = plan.Forecast(START, np.array([7.0, 7.0, -10.0, 12.0]), np.zeros(hours), np.zeros(hours), np.zeros(hours),
+                           np.zeros(hours))
+        z = np.zeros(hours)
+        r = {"on": np.ones(hours), "shift": z, "dining": z, "felt": z, "hp_kwh": z, "import_kwh": z, "feed_in_kwh": z,
+             "cost": {}, "below_edge_h": 0, "above_warm_h": 0}
+        pl = r | {"on": np.array([1.0, 0.0, 1.0, 1.0]), "shift": np.array([-3.0, 2.0, 5.0, -4.0])}
+        out = shadow.payload(START, NOW, fc, pl, r, z, [None] * hours, shadow.config(), {})
+        # the curve at 7 °C is 27.25 °C; the unit holds the target within 25 to 37 °C; none while off
+        self.assertEqual([s["target_c"] for s in out["steps"]], [25.0, None, 37.0, 25.0])
+        self.assertEqual(shadow.payload(START, NOW, fc, pl | {"shift": np.array([1.0, 0, 0, 0])}, r, z, [None] * hours,
+                                        shadow.config(), {})["steps"][0]["target_c"], 28.25)
+        self.assertIn("target_c", shadow.STEP_KEYS)
+
+    def test_the_governors_writes_of_the_day(self):
+        import tempfile
+        self.assertIsNone(shadow.writes_today(None, dt.date(2027, 1, 1)))
+        with tempfile.TemporaryDirectory() as d:
+            db = sqlite3.connect(f"{d}/governor.sqlite")
+            db.execute("CREATE TABLE write (time TEXT, day TEXT, entity TEXT, value TEXT, result TEXT)")
+            db.executemany("INSERT INTO write VALUES ('t', ?, 'e', '1', 'done')", [("2027-01-01",)] * 3 + [("2026-12-31",)])
+            db.commit()
+            db.close()
+            self.assertEqual(shadow.writes_today(f"{d}/governor.sqlite", dt.date(2027, 1, 1)), 3)

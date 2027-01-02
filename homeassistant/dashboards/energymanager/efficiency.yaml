@@ -1,0 +1,86 @@
+title: Efficiency
+path: efficiency
+panel: true
+cards:
+  - type: vertical-stack
+    cards:
+      - type: markdown
+        content: |-
+          {% set s = 'sensor.heat_pump_efficiency' %}
+          {% if state_attr(s, 'missing') %}**Not available:** {{ state_attr(s, 'missing') }}
+          {% else %}Space heating, the last {{ states(s) }} days, computed {{ as_local(as_datetime(state_attr(s, 'made_at'))).strftime('%d.%m. %H:%M') }}; panel readings up to {{ state_attr(s, 'panel_newest_day') or '?' }}. Heat and electricity come from the unit's panel (whole kWh per day). The data book's points are at 35 °C leaving water and moved to the period's mean leaving water ({{ (state_attr(s, 'curves') or {}).leaving_water_c }} °C) by the Carnot ratio; its part-load points are for another indoor unit. The unit model's curve is at the same leaving water.{% endif %}
+
+      - !include cop_over_outdoor.yaml
+
+      # COP over time (principal, 2027-01-02): per day and per week, with the mean outdoor
+      # temperature. A day without a panel reading shows the COP with the measured
+      # electricity, open.
+      - type: custom:plotly-graph
+        title: COP per day and per week, with the outdoor temperature
+        raw_plotly_config: true
+        layout:
+          height: 420
+          margin: {l: 60, r: 60, t: 10, b: 50}
+          legend: {orientation: h, x: 0, y: 1.12}
+          xaxis: {type: date}
+          yaxis: {title: {text: COP, space heating}}
+          yaxis2: {title: {text: Outdoor °C}, overlaying: y, side: right, showgrid: false}
+        entities:
+          - entity: ""
+            name: Per day, panel
+            type: scatter
+            mode: markers
+            marker: {size: 9, color: "#1e88e5"}
+            customdata: >-
+              $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel != null)
+            x: $ex getFromConfig("entities.0.customdata").map(d => d.date)
+            y: $ex getFromConfig("entities.0.customdata").map(d => d.cop_panel)
+            hovertemplate: "%{x}: COP %{y:.2f} (heat %{customdata.heat_kwh} kWh, electricity %{customdata.panel_electricity_kwh} kWh)<extra></extra>"
+          - entity: ""
+            name: Per day, with the measured electricity (no panel reading)
+            type: scatter
+            mode: markers
+            marker: {size: 9, color: "#1e88e5", symbol: circle-open}
+            customdata: >-
+              $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).filter(d => d.cop_panel == null && d.cop != null)
+            x: $ex getFromConfig("entities.1.customdata").map(d => d.date)
+            y: $ex getFromConfig("entities.1.customdata").map(d => d.cop)
+            hovertemplate: "%{x}: COP %{y:.2f} (heat %{customdata.heat_kwh} kWh, measured electricity %{customdata.electricity_kwh:.1f} kWh)<extra></extra>"
+          # A week: Monday to Sunday, the days with a panel reading of heat and electricity;
+          # drawn over the week's days, so a week still running shows with the days it has.
+          - entity: ""
+            name: Per week (heat / electricity over the week's days with a panel reading)
+            type: scatter
+            mode: lines
+            line: {color: "#0d47a1", shape: hvh, width: 2}
+            customdata: >-
+              $ex (() => {
+                const days = (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? [])
+                  .filter(d => d.heat_kwh != null && d.panel_electricity_kwh && d.outdoor_c != null);
+                const monday = d => { const t = new Date(d.date + "T12:00:00Z");
+                  t.setUTCDate(t.getUTCDate() - (t.getUTCDay() + 6) % 7); return t.toISOString().slice(0, 10); };
+                const weeks = {};
+                for (const d of days) {
+                  const w = weeks[monday(d)] ??= {heat: 0, electricity: 0, outdoor: 0, n: 0};
+                  w.heat += d.heat_kwh; w.electricity += d.panel_electricity_kwh; w.outdoor += d.outdoor_c; w.n += 1;
+                }
+                return days.map(d => { const w = weeks[monday(d)];
+                  return {date: d.date, cop: w.heat / w.electricity, days: w.n, outdoor: w.outdoor / w.n}; });
+              })()
+            x: $ex getFromConfig("entities.2.customdata").map(d => d.date)
+            y: $ex getFromConfig("entities.2.customdata").map(d => d.cop)
+            hovertemplate: "week of %{x}: COP %{y:.2f} over %{customdata.days} days, %{customdata.outdoor:.1f} °C<extra></extra>"
+          - entity: ""
+            name: Mean outdoor temperature of the day (right axis)
+            type: scatter
+            mode: lines+markers
+            yaxis: y2
+            line: {color: "#8e24aa", width: 1}
+            marker: {size: 4}
+            x: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.date)
+            y: $ex (hass.states["sensor.heat_pump_efficiency"]?.attributes.days ?? []).map(d => d.outdoor_c)
+
+      # E20: the net electricity cost per week.
+      - !include cost_over_outdoor.yaml
+      - !include cost_against_expected.yaml
+      - !include cost_notes.yaml
