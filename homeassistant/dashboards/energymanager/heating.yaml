@@ -84,6 +84,50 @@ cards:
               func: avg
               duration: 15min
 
+      # The outdoor temperature the plan was made on, and the heat pump's own sensor, which
+      # reads about 0.6 K warmer than Open-Meteo's on average.
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          show_states: false
+          title: Outdoor temperature (°C)
+        graph_span: 72h
+        span:
+          start: hour
+          offset: -24h
+        now:
+          show: true
+          label: now
+        yaxis:
+          - decimals: 0
+        apex_config:
+          legend:
+            show: true
+        series:
+          - entity: sensor.room_heating_plan
+            name: Forecast the plan used
+            color: "#8e24aa"
+            type: line
+            curve: stepline
+            stroke_width: 2
+            show:
+              legend_value: false
+            data_generator: |
+              const a = entity.attributes;
+              const rows = [...(a.past || []), ...(a.steps || []).slice(1)];
+              return rows.map(s => [new Date(s.start).getTime(), s.outdoor_c]);
+          - entity: sensor.altherma_climatecontrol_aussentemperatur
+            name: Measured at the heat pump
+            color: "#212121"
+            type: line
+            stroke_width: 1
+            extend_to: now
+            show:
+              legend_value: false
+            group_by:
+              func: avg
+              duration: 15min
+
       # The heat pump's electrical power: the smallest of the three household phase powers,
       # as hourly means. The plan covers room heating only.
       - type: custom:apexcharts-card
