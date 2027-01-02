@@ -594,6 +594,16 @@ class Charts(unittest.TestCase):  # the dashboard's rework (principal, 2027-01-0
         self.assertEqual(first["household_kw"], round(0.3 + p["PEOPLE"], 2))
         self.assertEqual((first["sun_ground_kw"], first["sun_upper_kw"]), (0.0, 0.0))
         self.assertEqual(first["ceiling_kw"], round(p["G_lu"] * 1.0, 2))
+        # what the floor's top layer takes up: the heat pump's heat less what goes on to the rooms,
+        # and its rate of change with it
+        self.assertEqual(second["store_floor_ground_kw"], round(4.0 * house.SHARE_L - p["G_s"] * 6.0, 2))
+        self.assertEqual(second["floor_ground_k_per_h"], round((4.0 * house.SHARE_L - p["G_s"] * 6.0) / p["C_s"], 3))
+        # the upper rooms' large mass: a rate of a few thousandths keeps its sign
+        self.assertEqual(first["room_upper_k_per_h"], round(first["store_room_upper_kw"] / p["C_u"], 3))
+        self.assertNotEqual(first["room_upper_k_per_h"], 0.0)
+        self.assertLess(first["floor_ground_k_per_h"], 0)  # no heat: the floor cools
+        self.assertEqual(set(first) - {"start", "outdoor_c"} - set(shadow.NODES) - {k for k in first if k.endswith("_kw")},
+                         {"floor_ground_k_per_h", "room_ground_k_per_h", "floor_upper_k_per_h", "room_upper_k_per_h"})
         self.assertGreater(first["loss_ground_kw"], first["loss_upper_kw"] * 0.5)
 
     def test_the_newest_plans_nodes_are_kept_apart_from_the_plans(self):

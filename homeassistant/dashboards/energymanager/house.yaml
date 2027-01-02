@@ -8,32 +8,35 @@ cards:
         content: |-
           {% set h = state_attr('sensor.room_heating_plan', 'house') %}
           {% if not h %}**Not available:** the newest plan came without the house model's values.
-          {% else %}The house as the plan's model sees it: two heated floors, each with the floor's top layer, which the heating water warms, and the rooms behind it (air, walls, furniture and concrete). The diagram shows the mean of the hour from {{ as_local(as_datetime(h.past[-1].start)).strftime('%H:%M') }}, the hour before the newest plan; the plan is made ten minutes before the hour ends, and those ten minutes hold the last values. Up to now the temperatures are estimated from the measurements, pulled towards the two thermometers; ahead they are what the plan expects. An arrow points the way the heat flows; a negative number means it flows the other way. The dining room thermometer reads between the ground floor's top layer and its rooms.{% endif %}
+          {% else %}The house as the plan's model sees it: two heated floors, each with the floor's top layer, which the heating water warms, and the rooms behind it (air, walls, furniture and concrete). The diagram shows the mean of the hour from {{ as_local(as_datetime(h.past[-1].start)).strftime('%H:%M') }}, the hour before the newest plan; the plan is made ten minutes before the hour ends, and those ten minutes hold the last values. Up to now the temperatures are estimated from the measurements, pulled towards the two thermometers; ahead they are what the plan expects. An arrow points the way the heat flows; a negative number means it flows the other way. Below each temperature is the heat the node's mass takes up (what flows in less what flows out; negative: it gives heat off) and how fast that warms or cools it by the model. The dining room thermometer reads between the ground floor's top layer and its rooms.{% endif %}
 
       # The model's nodes and the heat flows between them (tools/house_model/house.py:
       # derivative() and flows()), with the means of the hour before the newest plan. The boxes and arrows
-      # are fixed; every number is in the one text series. An arrow points the way the
+      # are fixed; every number is in the one text series. Below a node's temperature: the
+      # heat its mass takes up (its flows in minus its flows out; negative: gives off) and
+      # the rate of change that makes (principal, 2027-01-02: without it "it looks like
+      # heat got lost on the way"). An arrow points the way the
       # heat flows when its number is positive. The rising air warms the upper rooms, but
       # in the model the ground floor loses that heat to the air coming in from outdoors,
       # which is part of its loss.
       - type: custom:plotly-graph
-        title: House model, the hour before the newest plan
+        title: "House model: nodes and heat flows"
         raw_plotly_config: true
         config:
           displayModeBar: false
           staticPlot: true
         layout:
-          height: 430
+          height: 480
           margin: {l: 5, r: 5, t: 5, b: 5}
           showlegend: false
           xaxis: {type: linear, range: [0, 10], visible: false, fixedrange: true}
           yaxis: {range: [0, 7], visible: false, fixedrange: true}
           shapes:
             - {type: rect, x0: 0.05, x1: 1.6, y0: 2.8, y1: 4.2, line: {color: "#e64a19", width: 2}, fillcolor: "rgba(230,74,25,0.12)"}
-            - {type: rect, x0: 2.7, x1: 4.3, y0: 4.5, y1: 5.9, line: {color: "#f9a825", width: 2}, fillcolor: "rgba(249,168,37,0.15)"}
-            - {type: rect, x0: 2.7, x1: 4.3, y0: 1.1, y1: 2.5, line: {color: "#f9a825", width: 2}, fillcolor: "rgba(249,168,37,0.15)"}
-            - {type: rect, x0: 5.9, x1: 7.5, y0: 4.5, y1: 5.9, line: {color: "#43a047", width: 2}, fillcolor: "rgba(67,160,71,0.12)"}
-            - {type: rect, x0: 5.9, x1: 7.5, y0: 1.1, y1: 2.5, line: {color: "#43a047", width: 2}, fillcolor: "rgba(67,160,71,0.12)"}
+            - {type: rect, x0: 2.7, x1: 4.3, y0: 4.4, y1: 6.0, line: {color: "#f9a825", width: 2}, fillcolor: "rgba(249,168,37,0.15)"}
+            - {type: rect, x0: 2.7, x1: 4.3, y0: 1.0, y1: 2.6, line: {color: "#f9a825", width: 2}, fillcolor: "rgba(249,168,37,0.15)"}
+            - {type: rect, x0: 5.9, x1: 7.5, y0: 4.4, y1: 6.0, line: {color: "#43a047", width: 2}, fillcolor: "rgba(67,160,71,0.12)"}
+            - {type: rect, x0: 5.9, x1: 7.5, y0: 1.0, y1: 2.6, line: {color: "#43a047", width: 2}, fillcolor: "rgba(67,160,71,0.12)"}
             - {type: rect, x0: 8.5, x1: 9.95, y0: 2.8, y1: 4.2, line: {color: "#1e88e5", width: 2}, fillcolor: "rgba(30,136,229,0.12)"}
           annotations:
             # arrows only: from (ax, ay) to (x, y)
@@ -41,13 +44,13 @@ cards:
             - {x: 2.7, y: 2.0, ax: 1.6, ay: 3.1, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#e64a19", text: ""}
             - {x: 5.9, y: 5.0, ax: 4.3, ay: 5.0, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#f9a825", text: ""}
             - {x: 5.9, y: 1.6, ax: 4.3, ay: 1.6, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#f9a825", text: ""}
-            - {x: 6.3, y: 4.5, ax: 6.3, ay: 2.5, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#43a047", text: ""}
-            - {x: 7.1, y: 4.5, ax: 7.1, ay: 2.5, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#43a047", text: ""}
+            - {x: 6.3, y: 4.4, ax: 6.3, ay: 2.6, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#43a047", text: ""}
+            - {x: 7.1, y: 4.4, ax: 7.1, ay: 2.6, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#43a047", text: ""}
             - {x: 8.6, y: 4.2, ax: 7.5, ay: 5.0, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#1e88e5", text: ""}
             - {x: 8.6, y: 2.8, ax: 7.5, ay: 2.0, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#1e88e5", text: ""}
-            - {x: 6.7, y: 5.9, ax: 6.7, ay: 6.55, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
-            - {x: 6.3, y: 1.1, ax: 6.3, ay: 0.45, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
-            - {x: 7.1, y: 1.1, ax: 7.1, ay: 0.45, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
+            - {x: 6.7, y: 6.0, ax: 6.7, ay: 6.6, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
+            - {x: 6.3, y: 1.0, ax: 6.3, ay: 0.4, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
+            - {x: 7.1, y: 1.0, ax: 7.1, ay: 0.4, xref: x, yref: y, axref: x, ayref: y, showarrow: true, arrowhead: 2, arrowwidth: 2, arrowcolor: "#757575", text: ""}
         entities:
           - entity: ""
             type: scatter
@@ -57,7 +60,7 @@ cards:
             textfont: {size: 12}
             # the six boxes, then the eleven flows in the order of the arrows above
             x: [0.825, 3.5, 3.5, 6.7, 6.7, 9.225, 2.1, 2.1, 5.1, 5.1, 6.2, 7.2, 8.15, 8.15, 6.7, 6.2, 7.2]
-            y: [3.5, 5.2, 1.8, 5.2, 1.8, 3.5, 4.6, 2.4, 5.0, 1.6, 3.5, 3.5, 4.75, 2.25, 6.55, 0.45, 0.45]
+            y: [3.5, 5.2, 1.8, 5.2, 1.8, 3.5, 4.6, 2.4, 5.0, 1.6, 3.5, 3.5, 4.75, 2.25, 6.6, 0.4, 0.4]
             textposition:
               - middle center
               - middle center
@@ -80,12 +83,15 @@ cards:
               $ex (r => {
               const c = v => v == null ? "–" : v.toFixed(1) + " °C";
               const k = v => v == null ? "–" : v.toFixed(2) + " kW";
+              const s = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2);
+              const q = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(Math.abs(v) < 0.1 ? 3 : 2);
+              const m = (kw, rate) => kw == null || rate == null ? "" : "<br>" + s(kw) + " kW<br>" + q(rate) + " K/h";
               return [
               "Heat<br>pump<br><b>" + k(r.heat_ground_kw == null ? null : r.heat_ground_kw + r.heat_upper_kw) + "</b>",
-              "Floor,<br>upper<br><b>" + c(r.floor_upper_c) + "</b>",
-              "Floor,<br>ground<br><b>" + c(r.floor_ground_c) + "</b>",
-              "Rooms,<br>upper<br><b>" + c(r.room_upper_c) + "</b>",
-              "Rooms,<br>ground<br><b>" + c(r.room_ground_c) + "</b>",
+              "Floor,<br>upper<br><b>" + c(r.floor_upper_c) + "</b>" + m(r.store_floor_upper_kw, r.floor_upper_k_per_h),
+              "Floor,<br>ground<br><b>" + c(r.floor_ground_c) + "</b>" + m(r.store_floor_ground_kw, r.floor_ground_k_per_h),
+              "Rooms,<br>upper<br><b>" + c(r.room_upper_c) + "</b>" + m(r.store_room_upper_kw, r.room_upper_k_per_h),
+              "Rooms,<br>ground<br><b>" + c(r.room_ground_c) + "</b>" + m(r.store_room_ground_kw, r.room_ground_k_per_h),
               "Outdoors<br><b>" + c(r.outdoor_c) + "</b>",
               k(r.heat_upper_kw), k(r.heat_ground_kw), k(r.floor_room_upper_kw), k(r.floor_room_ground_kw),
               "ceiling<br>" + k(r.ceiling_kw), "rising<br>air<br>" + k(r.air_up_kw),
@@ -232,6 +238,20 @@ cards:
             data_generator: |
               const h = entity.attributes.house;
               return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.loss_ground_kw]) : [];
+          - name: Into the floor's mass
+            color: "#6d4c41"
+            stroke_dash: 4
+            entity: sensor.room_heating_plan
+            data_generator: |
+              const h = entity.attributes.house;
+              return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.store_floor_ground_kw]) : [];
+          - name: Into the rooms' mass
+            color: "#212121"
+            stroke_dash: 4
+            entity: sensor.room_heating_plan
+            data_generator: |
+              const h = entity.attributes.house;
+              return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.store_room_ground_kw]) : [];
 
       - type: custom:apexcharts-card
         header:
@@ -293,3 +313,17 @@ cards:
             data_generator: |
               const h = entity.attributes.house;
               return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.loss_upper_kw]) : [];
+          - name: Into the floor's mass
+            color: "#6d4c41"
+            stroke_dash: 4
+            entity: sensor.room_heating_plan
+            data_generator: |
+              const h = entity.attributes.house;
+              return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.store_floor_upper_kw]) : [];
+          - name: Into the rooms' mass
+            color: "#212121"
+            stroke_dash: 4
+            entity: sensor.room_heating_plan
+            data_generator: |
+              const h = entity.attributes.house;
+              return h ? [...h.past, ...h.steps].map(r => [new Date(r.start).getTime(), r.store_room_upper_kw]) : [];

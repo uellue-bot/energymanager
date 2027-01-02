@@ -56,7 +56,7 @@ The view "Heating" SHALL show a map of the comfort votes (principal, 2027-01-02:
 
 ### Requirement: A view of the house model
 
-The dashboard SHALL have a view "House model" (principal, 2027-01-02, requirements 2.1, dashboard rework): a diagram of the house model's nodes (each floor's top layer and rooms, the heat pump, outdoors) with the heat flows between them, carrying the means of the hour before the newest plan, and below it the time series of every node's temperature and every heat flow over the last 24 h, estimated from the measurements, and the next 48 h, as the plan expects them. The values SHALL be those of the newest plan only; they are not kept with every plan.
+The dashboard SHALL have a view "House model" (principal, 2027-01-02, requirements 2.1, dashboard rework): a diagram of the house model's nodes (each floor's top layer and rooms, the heat pump, outdoors) with the heat flows between them, carrying the means of the hour before the newest plan and, for each node, the heat its mass takes up and the rate of change that gives (principal, 2027-01-02: without it "it looks like heat got lost on the way"), and below it the time series of every node's temperature and every heat flow over the last 24 h, estimated from the measurements, and the next 48 h, as the plan expects them. The values SHALL be those of the newest plan only; they are not kept with every plan.
 
 #### Scenario: The flows are the model's (assumed)
 - **WHEN** the heat flows into and out of a node are added up

@@ -266,14 +266,19 @@ NODES = ("floor_ground_c", "room_ground_c", "floor_upper_c", "room_upper_c")  # 
 def house_rows(p, xs, outdoor, heat, pv, household, wind, first):
     """The house model's nodes and heat flows for the dashboard's view "House model"
     (principal, 2027-01-02): one row per whole hour from first with the hour's mean of each
-    node's temperature (°C), the outdoor temperature and house.flows' heat flows (kW). xs:
+    node's temperature (°C), the outdoor temperature, house.flows' heat flows (kW, with what
+    each node's mass takes up) and each node's rate of change by the model (K/h). xs:
     the states after each 5-minute step; the other arguments are those steps' inputs."""
     xs = np.asarray(xs, float)
     cols = dict(zip(NODES, xs.T)) | {"outdoor_c": np.asarray(outdoor, float)}
     cols |= {k: np.broadcast_to(np.asarray(v, float), xs.shape[:1])
              for k, v in house.flows(p, xs, *(np.asarray(a, float) for a in (outdoor, heat, pv, household, wind))).items()}
+    # each node's rate of change by the model (K/h): what its mass takes up over its capacity
+    cols |= {f"{node[:-2]}_k_per_h": cols[f"store_{node[:-2]}_kw"] / c for node, c in zip(NODES, house.capacities(p))}
     cols = {k: hourly_mean(v) for k, v in cols.items()}
-    return [{"start": iso(first + dt.timedelta(hours=h))} | {k: r2(v[h]) for k, v in cols.items()}
+    # the rates to three decimals: the rooms' mass is large, and 0.3 kW moves the upper rooms by 0.003 K/h
+    digits = lambda k, v: v if v is None else round(v, 3) + 0.0 if k.endswith("_k_per_h") else r2(v)
+    return [{"start": iso(first + dt.timedelta(hours=h))} | {k: digits(k, v[h]) for k, v in cols.items()}
             for h in range(xs.shape[0] // unit.PER_HOUR)]
 
 

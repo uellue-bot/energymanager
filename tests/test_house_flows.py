@@ -23,16 +23,20 @@ class Flows(unittest.TestCase):
          "C_s": 1.4}
 
     def balance(self, x, outdoor, heat, pv, household, wind):
-        """Each node's capacity x its rate of change, from the flows."""
+        """Each node's capacity x its rate of change, from the flows: added up here, and as
+        flows() gives it."""
         f = {k: np.asarray(v) for k, v in house.flows(self.P, np.asarray(x), outdoor, heat, pv, household, wind).items()}
-        return [f["heat_ground_kw"] - f["floor_room_ground_kw"],
+        sums = [f["heat_ground_kw"] - f["floor_room_ground_kw"],
                 f["floor_room_ground_kw"] + f["household_kw"] + f["sun_ground_kw"] - f["loss_ground_kw"] - f["ceiling_kw"],
                 f["heat_upper_kw"] - f["floor_room_upper_kw"],
                 f["floor_room_upper_kw"] + f["sun_upper_kw"] + f["ceiling_kw"] + f["air_up_kw"] - f["loss_upper_kw"]]
+        stored = [f[f"store_{n}_kw"] for n in ("floor_ground", "room_ground", "floor_upper", "room_upper")]
+        np.testing.assert_allclose(stored, sums, rtol=1e-6)
+        return stored
 
     def test_the_flows_add_up_to_the_models_rate_of_change(self):
-        p = {**house.FIXED, **self.P}
-        capacity = np.array([p["C_s"], p["C_l"], p["C_s"], p["C_u"]])
+        capacity = np.array(house.capacities(self.P))
+        self.assertEqual(tuple(capacity), (1.4, 12.8, 1.4, 104.0))
         # the fitted air flow takes more than the basement ceiling (0.013 kW/K) at any wind;
         # with hardly any air the ceiling's loss counts instead
         for wind, m0 in ((0.0, self.P["m0"]), (8.0, self.P["m0"]), (0.0, 0.001)):

@@ -54,15 +54,16 @@ def derivative(p, x, outdoor, heat, pv, household, wind):
 
 def flows(p, x, outdoor, heat, pv, household, wind):
     """The heat flows behind derivative(), in kW, for showing them (the dashboard's house
-    model view); x may carry leading axes, the inputs then have their shape. Each node's
-    rate of change is its flows in minus its flows out, over its capacity
+    model view); x may carry leading axes, the inputs then have their shape. The store_..._kw
+    entries are what each node's mass takes up, its flows in minus its flows out: over the
+    node's capacity (capacities()) that is its rate of change
     (tests/test_house_flows.py holds this against derivative())."""
     p = {**FIXED, **p}
     ts_l, tr_l, ts_u, tr_u = x[..., 0], x[..., 1], x[..., 2], x[..., 3]
     ua_l, ua_u = p["UA"] * UA_SHARE_L, p["UA"] * (1 - UA_SHARE_L)
     ua_b = p["UA"] * UA_SHARE_BASEMENT
     m = p["m0"] + p["m1"] * wind
-    return {
+    f = {
         "heat_ground_kw": heat * SHARE_L,               # heat pump to the ground floor's top layer
         "heat_upper_kw": heat * (1 - SHARE_L),          # and to the upper floor's
         "floor_room_ground_kw": p["G_s"] * (ts_l - tr_l),  # top layer to room
@@ -76,6 +77,20 @@ def flows(p, x, outdoor, heat, pv, household, wind):
         "sun_ground_kw": 0.5 * p["g"] * pv,             # sun through the windows, by the PV's power
         "sun_upper_kw": 0.5 * p["g"] * pv,
     }
+    # what each node's mass takes up (gives off when negative): its flows in minus its flows out
+    f["store_floor_ground_kw"] = f["heat_ground_kw"] - f["floor_room_ground_kw"]
+    f["store_room_ground_kw"] = (f["floor_room_ground_kw"] + f["household_kw"] + f["sun_ground_kw"]
+                                 - f["loss_ground_kw"] - f["ceiling_kw"])
+    f["store_floor_upper_kw"] = f["heat_upper_kw"] - f["floor_room_upper_kw"]
+    f["store_room_upper_kw"] = (f["floor_room_upper_kw"] + f["sun_upper_kw"] + f["ceiling_kw"] + f["air_up_kw"]
+                                - f["loss_upper_kw"])
+    return f
+
+
+def capacities(p):
+    """The heat capacity of each node of the state x, in kWh/K."""
+    p = {**FIXED, **p}
+    return p["C_s"], p["C_l"], p["C_s"], p["C_u"]
 
 
 def observe(p, x):
