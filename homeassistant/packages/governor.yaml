@@ -2,7 +2,7 @@
 # research-governor and money-saving-governor). The governor service writes only while one
 # of the two governors is selected. "Back to the unit" runs here in Home Assistant, so it
 # works while the governor is stopped or down: room heating on, shift 0, the unit's own
-# control selected. The unit's daily shift schedule takes over the shift at its next step.
+# control selected. The unit's own schedule sets the shift to 0 again at midnight.
 #
 # The money-saving governor's safe state (E40, E41; principal, 2026-12-28) is applied here
 # too: when it is selected and has given no sign of life for 30 minutes, the shift goes to

@@ -356,15 +356,15 @@ The headroom of an hour is then found by trying: add extra consumption to that h
 
 ## Room heating plan (shadow)
 
-The dashboard's view "Heating" shows, every hour, what an optimizer would do with the room heating over the next 48 h, and what it expects that to cost and save against the regular operation (the unit's heating curve and daily shift schedule, always on). The shadow service itself switches nothing: the plan is advice, unless the money-saving governor is selected, which carries it out (below, "Money-saving governor"; requirements S3, example E16).
+The dashboard's view "Heating" shows, every hour, what an optimizer would do with the room heating over the next 48 h, and what it expects that to cost and save against the regular operation (the unit's heating curve with the previous daily shift schedule, always on: the schedule the unit ran until 2026-12-23; its only schedule now sets the shift to 0 at midnight). The shadow service itself switches nothing: the plan is advice, unless the money-saving governor is selected, which carries it out (below, "Money-saving governor"; requirements S3, example E16).
 
 On top the view says who controls room heating, how often the governor wrote to the unit today, and what the plan expects to cost and save; then come the comfort vote and the selector of who controls. Below are six charts on one time axis, 24 h back and 48 h ahead, so that they can be compared. Behind "now", a plan's line shows for each hour the first hour of the plan made for it.
 
 1. **Solar power and solar headroom:** the PV forecast the plan was made on, the PV measured by the inverter, and the solar headroom ahead (section "Solar headroom").
-2. **Heat pump power:** the electricity the plan expects for room heating, what the unit's own control would take, and the measured hourly means for room heating and for tank heating. The heat pump's power is the smallest of the three household phase powers.
+2. **Heat pump power:** the electricity the plan expects for room heating, what the previous daily schedule would take, and the measured hourly means for room heating and for tank heating. The heat pump's power is the smallest of the three household phase powers.
 3. **Leaving water:** the target the unit is given (the heating curve plus the planned shift, within the unit's 25–37 °C), the water the plan's unit model expects for it (dotted; at low targets the unit holds the water a few degrees above the target), and the measured leaving water, which also shows the tank heating's peaks. Brown bars are hours the plan switches room heating off.
-4. **Shift:** the planned shift against the heating curve, the unit's own daily schedule, and the shift set at the unit.
-5. **Dining room:** the house model's value for the dining room thermometer under the plan and, ahead, under the unit's own control; the comfort edge (1 K lower at night); and the thermometer. The dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than usual in that weather (hours after room heating went off, or heating with a low shift) and raised while it is warmer, by 0.2 K for each kelvin of floor temperature. The orange line is the same for the past hours, from the thermometer and the floor temperature the house model estimates.
+4. **Shift:** the planned shift against the heating curve, the previous daily schedule, and the shift set at the unit.
+5. **Dining room:** the house model's value for the dining room thermometer under the plan and, ahead, under the previous daily schedule; the comfort edge (1 K lower at night); and the thermometer. The dotted line is the felt temperature, which is what the plan holds at the edge: the plan's dining room value, lowered while the floor is cooler than usual in that weather (hours after room heating went off, or heating with a low shift) and raised while it is warmer, by 0.2 K for each kelvin of floor temperature. The orange line is the same for the past hours, from the thermometer and the floor temperature the house model estimates.
 6. **Hot-water tank:** the measured tank temperature. The plan does not cover the tank.
 
 At the bottom, the **comfort map** shows how well the felt temperature predicts the votes: one dot per comfort vote, at the dining room's reading and at how much warmer the floor was than usual for the weather, coloured by the vote. On the green line the felt temperature is at the comfort edge (dashed: the night's edge); left of it, it is below. If the felt temperature predicts comfort, cool votes lie left of the line and neutral ones right of it. The map starts with the votes of the week before 2027-01-02 and keeps every vote from then on.
@@ -406,7 +406,7 @@ How far to trust it:
 
 The governor writes to the heat pump: it puts room heating into operating points the record lacks, so that their efficiency can be measured. It is the only part of the project that writes to a device. What controls the heat pump is chosen on the view "Heating", with "Room heating controlled by":
 
-- **Unit's own control:** selecting it switches room heating on and sets the shift to 0; after that nothing is written, and the unit runs its heating curve and daily shift schedule. This is the setting after installation.
+- **Unit's own control:** selecting it switches room heating on and sets the shift to 0; after that nothing is written, and the unit runs its heating curve; its only schedule sets the shift to 0 at midnight. This is the setting after installation.
 - **Research governor:** on mild days it runs tests, one local day each.
 - **Money-saving governor:** it carries out the room heating plan hour by hour (see "Money-saving governor" below).
 
