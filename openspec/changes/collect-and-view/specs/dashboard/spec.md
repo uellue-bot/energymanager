@@ -21,7 +21,7 @@ The dashboard's history charts SHALL show a period of unavailable data as a gap,
 - **THEN** that source's charts show a gap for that hour
 
 ### Requirement: Production against both forecasts
-The forecast archive SHALL serve the measured solar production per hour next to the solar forecast and a production estimate derived from the weather forecast, over several days. The site's dashboard no longer charts them (principal, 2027-01-02: the overview's charts of electricity, battery and solar are removed); its view "Heating" shows the measured solar power against the forecast the plan was made on.
+The forecast archive SHALL serve the measured solar production per hour next to the solar forecast and a production estimate derived from the weather forecast, over several days. The site's dashboard no longer charts them (principal, 2027-01-02: the overview's charts of electricity, battery and solar are removed, and the forecasts are judged from statistics over the recorded days, not from a chart); its view "Heating" shows the measured solar power against the forecast the plan was made on.
 
 #### Scenario: Judging the forecasts
 - **WHEN** several days of production and both forecasts have been recorded (E5)
