@@ -9,3 +9,6 @@ views:
   # The heat pump's efficiency and the weekly cost (changes heat-pump-efficiency and
   # compare-control-strategies; examples E19 to E22).
   - !include energymanager/efficiency.yaml
+  # The house as the plan's model sees it: its nodes and heat flows as a diagram, and
+  # their time series, 24 h back and 48 h ahead.
+  - !include energymanager/house.yaml

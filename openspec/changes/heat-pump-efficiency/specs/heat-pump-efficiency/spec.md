@@ -40,20 +40,32 @@ Every pause of the compressor shorter than 20 minutes between two running steps 
 
 ### Requirement: Each hour's plan against the measurement
 
-For each hour of the last 7 days with a stored room heating plan, the view SHALL show the leaving water that hour's plan expected for it next to the mean measured while the compressor ran for room heating, with the hour's short stops, the planned and the actual shift, the planned and the measured electricity for room heating, and whether the money-saving governor carried out the plan. A summary over the hours it carried out SHALL give the mean difference of the leaving water, the electricity of plan and measurement, the minutes room heating was on or off against the plan, and the short stops.
+For each hour of the last 7 days with a stored room heating plan, the efficiency run SHALL compute and serve the leaving water that hour's plan expected for it next to the mean measured while the compressor ran for room heating, with the hour's short stops, the planned and the actual shift, the planned and the measured electricity for room heating, and whether the money-saving governor carried out the plan. A summary over the hours it carried out SHALL give the mean difference of the leaving water, the electricity of plan and measurement, the minutes room heating was on or off against the plan, and the short stops.
 
 #### Scenario: The first day of the money-saving governor (principal, 2026-12-31, item 252)
 - **WHEN** on 2026-12-30 the governor carries out the plans, and in the hour from 07:00 UTC the plan expects 31.5 °C and the measured leaving water is 32.6 °C
-- **THEN** that hour shows both values with a filled marker, and the summary counts it
+- **THEN** that hour carries both values and that the governor carried out the plan, and the summary counts it
 
 #### Scenario: An hour planned off
 - **WHEN** the plan for an hour has room heating off and the compressor does not run
-- **THEN** the hour shows no leaving water, neither planned nor measured, and counts no minutes against the plan
+- **THEN** the hour carries no leaving water, neither planned nor measured, and counts no minutes against the plan
 
 ### Requirement: The cost of a start
 
-The COP in each 5 minutes of the two hours after a start of room heating SHALL be shown relative to steady running, with the extra electricity per start in kWh and € at the import price, and the number of starts it rests on.
+The COP in each 5 minutes of the two hours after a start of room heating SHALL be computed and served relative to steady running, with the extra electricity per start in kWh and € at the import price, and the number of starts it rests on.
 
 #### Scenario: Too few starts (assumed)
 - **WHEN** fewer than 10 starts of room heating are in the period, as on 2026-12-09 with 2 starts giving −0.2 kWh per start, or no running step lies two hours or more after a start
-- **THEN** no cost per start is given, and the view says how many starts it needs
+- **THEN** no cost per start is given, and the served figures say how many starts it needs
+
+### Requirement: The view "Efficiency"
+
+The dashboard's view "Efficiency" SHALL show (principal, 2027-01-02, requirements 2.1, dashboard rework): the COP per day over the outdoor temperature from the panel's readings, coloured by short stops, against the data book and the COP of the unit model the plan uses; the COP per day and per week over time with the day's mean outdoor temperature; and the weekly net cost over the outdoor temperature and against the expected cost. The starts by cause, the run lengths, the cost of a start and each hour's plan against the measurement are served but not charted there; the leaving water of plan and measurement is on the view "Heating" (capability `room-heating-shadow`).
+
+#### Scenario: A day without a panel reading (principal, 2027-01-02)
+- **WHEN** a day has no panel reading of the heat pump's electricity
+- **THEN** the chart over time shows that day's COP with the measured electricity, with an open marker, and the chart over the outdoor temperature leaves the day out
+
+#### Scenario: The unit model's curve (principal, 2027-01-02)
+- **WHEN** the view is opened
+- **THEN** the model's COP curve is that of the unit model the plan is made with, for steady running at its lowest output, at the period's mean leaving water

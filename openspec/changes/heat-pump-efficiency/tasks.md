@@ -8,6 +8,10 @@
 - [x] 2.1 REST sensor, recorder exclusion, view "Heat pump efficiency" (E19). Verify: YAML parses; the view on the host, a screenshot by the principal (2026-12-10, test cce9ed9: "Lgtm!").
 - [x] 2.2 README section. Verify: reread as a newcomer.
 
+## 6. Dashboard rework (principal, 2027-01-02)
+
+- [x] 6.1 View "Efficiency": the COP over the outdoor temperature with the panel's readings only and the curve of the unit model the plan uses; the COP per day and per week over time; the two weekly cost charts moved here; the charts of starts, run lengths, the COP after a start and each hour's plan left out (`shadow/efficiency.py`, `homeassistant/dashboards/energymanager/efficiency.yaml`, README). Verify: tests; YAML parses; on the host the endpoint (2027-01-02, test 5be09bb: model curve 3.65 / 4.21 / 5.49 at −5 / 0 / 5 °C) and the principal's look (2027-01-02: "Much clearer and more tidy!").
+
 ## 3. Hallway test (deferred)
 
 - [ ] 3.1 Deferred by the principal on 2026-11-28 until beyond a one-off research deployment.

@@ -387,6 +387,19 @@ The service reads Home Assistant's recorder, the forecast archive and the collec
 
 Create the service's folder, writable by the container's user (uid 1000): `mkdir -p "<EM_DATA_DIR>/shadow"`, then `sudo chown 1000:1000 "<EM_DATA_DIR>/shadow"` if your user has another uid. `tools/deploy.sh` builds and starts it with the rest of the stack; the image is about 1 GB (jax). Check: `docker compose logs shadow` shows one line per hour, e.g. `plan for 2026-12-10T06:00:00Z: 13.10 € over 60 h, regular 13.60 € (-0.50), 4 s`.
 
+## House model
+
+The dashboard's view "House model" shows the house as the plan's model sees it (`tools/house_model/house.py`): two heated floors, each with the floor's top layer, which the heating water warms, and the rooms behind it, which stand for the air with the walls, furniture and concrete.
+
+On top is a diagram of these four nodes with the heat pump and outdoors, and the heat flows between them as the means of the hour before the newest plan (the plan is made ten minutes before that hour ends, and those ten minutes hold the last values): from the heat pump into each floor's top layer, from there into the rooms, from the ground floor to the upper floor through the ceiling and with the rising air, from appliances, people and the sun into the rooms, and from the rooms to outdoors. An arrow points the way the heat flows; a negative number means it flows the other way. Below are the temperatures of the nodes and the heat flows of each floor as time series, on the time axis of the view "Heating": 24 h back and 48 h ahead.
+
+How far to trust it:
+
+- Up to now, the temperatures are the model's estimate from the measurements, pulled towards the dining room and upper corridor thermometers at every step. So the flows of the past need not add up to the change of the temperatures. Ahead, they are what the plan expects, and they add up, to within the 5-minute step.
+- Measured are the two thermometers, the heat pump's power and leaving water, the solar power, the household's load and the outdoor temperature. The floors' top layers, the split of the heat between the floors (by floor area) and every heat flow are the model's.
+- The rising air warms the upper rooms. In the model the ground floor does not lose that heat to the upper floor but to the air coming in from outdoors, which is part of its loss to outdoors.
+- The values belong to the newest plan and are replaced every hour; unlike the plans, they are not kept.
+
 ## Heat pump efficiency
 
 The view "Efficiency" shows how efficiently the heat pump heats the rooms, and below that what the household's electricity costs per week ("Comparing control strategies"). The shadow service computes the efficiency once a day for the last three weeks.

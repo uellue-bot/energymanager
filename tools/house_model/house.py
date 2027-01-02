@@ -52,6 +52,32 @@ def derivative(p, x, outdoor, heat, pv, household, wind):
                       (heat * (1 - SHARE_L) - q_u) / p["C_s"], d_room_u])
 
 
+def flows(p, x, outdoor, heat, pv, household, wind):
+    """The heat flows behind derivative(), in kW, for showing them (the dashboard's house
+    model view); x may carry leading axes, the inputs then have their shape. Each node's
+    rate of change is its flows in minus its flows out, over its capacity
+    (tests/test_house_flows.py holds this against derivative())."""
+    p = {**FIXED, **p}
+    ts_l, tr_l, ts_u, tr_u = x[..., 0], x[..., 1], x[..., 2], x[..., 3]
+    ua_l, ua_u = p["UA"] * UA_SHARE_L, p["UA"] * (1 - UA_SHARE_L)
+    ua_b = p["UA"] * UA_SHARE_BASEMENT
+    m = p["m0"] + p["m1"] * wind
+    return {
+        "heat_ground_kw": heat * SHARE_L,               # heat pump to the ground floor's top layer
+        "heat_upper_kw": heat * (1 - SHARE_L),          # and to the upper floor's
+        "floor_room_ground_kw": p["G_s"] * (ts_l - tr_l),  # top layer to room
+        "floor_room_upper_kw": p["G_s"] * (ts_u - tr_u),
+        "ceiling_kw": p["G_lu"] * (tr_l - tr_u),        # ground floor room to upper floor room
+        "air_up_kw": m * (tr_l - tr_u),                 # what the air rising from below brings the upper room
+        # walls, windows, and the basement ceiling with the incoming air
+        "loss_ground_kw": (ua_l - ua_b) * (tr_l - outdoor) + jnp.maximum(ua_b, m) * (tr_l - outdoor),
+        "loss_upper_kw": ua_u * (tr_u - outdoor),       # walls, windows, roof
+        "household_kw": household + p["PEOPLE"],        # appliances and people, ground floor
+        "sun_ground_kw": 0.5 * p["g"] * pv,             # sun through the windows, by the PV's power
+        "sun_upper_kw": 0.5 * p["g"] * pv,
+    }
+
+
 def observe(p, x):
     """What the thermometers read: dining room (sees the floor's radiation), upper corridor."""
     return jnp.stack([p["w"] * x[..., 0] + (1 - p["w"]) * x[..., 1], x[..., 3]], axis=-1)

@@ -79,6 +79,13 @@ CREATE TABLE IF NOT EXISTS vote (
     floor_c REAL NOT NULL,      -- the ground floor's top layer, estimated with the house model
     outdoor_c REAL NOT NULL
 );
+-- the house model's nodes and heat flows of the newest plan (Shadow.house_hourly()), for the
+-- view "House model": one row, replaced with each plan
+CREATE TABLE IF NOT EXISTS house (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    start TEXT NOT NULL,      -- the start of the plan it belongs to
+    payload TEXT NOT NULL     -- JSON: {"past": [...], "steps": [...]}
+);
 """
 
 
@@ -253,6 +260,23 @@ def votes(ha, d, y, xs):
 
 # --- state estimate ------------------------------------------------------------------------
 
+NODES = ("floor_ground_c", "room_ground_c", "floor_upper_c", "room_upper_c")  # house.py's state x
+
+
+def house_rows(p, xs, outdoor, heat, pv, household, wind, first):
+    """The house model's nodes and heat flows for the dashboard's view "House model"
+    (principal, 2027-01-02): one row per whole hour from first with the hour's mean of each
+    node's temperature (°C), the outdoor temperature and house.flows' heat flows (kW). xs:
+    the states after each 5-minute step; the other arguments are those steps' inputs."""
+    xs = np.asarray(xs, float)
+    cols = dict(zip(NODES, xs.T)) | {"outdoor_c": np.asarray(outdoor, float)}
+    cols |= {k: np.broadcast_to(np.asarray(v, float), xs.shape[:1])
+             for k, v in house.flows(p, xs, *(np.asarray(a, float) for a in (outdoor, heat, pv, household, wind))).items()}
+    cols = {k: hourly_mean(v) for k, v in cols.items()}
+    return [{"start": iso(first + dt.timedelta(hours=h))} | {k: r2(v[h]) for k, v in cols.items()}
+            for h in range(xs.shape[0] // unit.PER_HOUR)]
+
+
 def estimate(p, d, y, first, heat=None):
     """The house model's states from index first to the end of the record: the model on the
     measured heat (by default the electricity x house.py's COP), each step pulled GAIN of the
@@ -372,13 +396,36 @@ class Shadow:
         except Exception:
             print(f"{iso(now)} the measured hours and votes for the charts failed:\n{traceback.format_exc()}", flush=True)
             measured, voted = [], []
+        try:  # for the view "House model" only
+            nodes = self.house_hourly(fc, state, pl, d, xs, start)
+        except Exception:
+            print(f"{iso(now)} the house model's nodes and heat flows for the charts failed:\n{traceback.format_exc()}", flush=True)
+            nodes = None
         return payload(start, now, fc, pl, reg, regular_shift, self.target_hourly(fc, state, pl), self.cfg,
                        {"floor_c": float(house.floor_temperature(xs[-1])),  # for the governor's limit at the write
                         "dining_model_c": float(obs[0]), "dining_measured_c": float(y[last_dining[-1], 0]),
                         "corridor_model_c": float(obs[1]),
                         "corridor_measured_c": float(y[np.flatnonzero(np.isfinite(y[:, 1]))[-1], 1])
                         if np.isfinite(y[:, 1]).any() else None}, on_before=state.carry[0], regular_lw=regular_lw,
-                       recent=measured, votes=voted)
+                       recent=measured, votes=voted) | {"house": nodes}
+
+    def house_hourly(self, fc, state, pl, d, xs, start):
+        """The house model's nodes and heat flows per hour (house_rows()): "past", the
+        PAST_HOURS hours before start as estimated from the measurements, and "steps", the
+        plan's hours as the plan expects them. The estimate is pulled towards the
+        thermometers at each step, so the past's flows need not add up to the change of its
+        temperatures."""
+        n = PAST_HOURS * unit.PER_HOUR
+        heat = self.measured_heat(d)
+        if heat is None:
+            heat = np.asarray(house.cop(self.p["ETA"], d["leaving_water"], d["outdoor"])) * d["space_heating"]
+        past = house_rows(self.p, xs[-n:], *(a[-n:] for a in (d["outdoor"], heat, d["pv"], d["household"], d["wind"])),
+                          start - dt.timedelta(hours=PAST_HOURS))
+        drive = self.planner.drive(fc, pl["on"], pl["shift"])
+        planned, q, _, _, _ = self.planner._run(jnp.asarray(state.x), tuple(jnp.asarray(c) for c in state.carry), drive)
+        steps = house_rows(self.p, planned, drive["outdoor"], np.asarray(q), drive["pv"], drive["household"],
+                           drive["wind"], start)
+        return {"past": past, "steps": steps}
 
     def target_hourly(self, fc, state, pl):
         """The plan's leaving water per hour (None while off): the target with the restart limit,
@@ -427,7 +474,7 @@ def previous_plan(conn, start):
 
 
 def r2(v):
-    return None if v is None or not np.isfinite(v) else round(float(v), 2)
+    return None if v is None or not np.isfinite(v) else round(float(v), 2) + 0.0  # + 0.0: no "-0.0"
 
 
 STEP_KEYS = ("outdoor_c", "pv_kw", "on", "shift_k", "regular_shift_k", "leaving_water_c", "regular_leaving_water_c",
@@ -509,6 +556,13 @@ def served(conn, now):
         step.update(room_kw_measured=r.get("room_kw"), tank_kw_measured=r.get("tank_kw"),
                     felt_measured_c=r.get("felt_c"))
     out["past"] = past
+    try:  # the house model's nodes and heat flows, if they belong to this plan
+        row = conn.execute("SELECT payload FROM house WHERE start = ?", (start,)).fetchone()
+        out["house"] = json.loads(row[0]) if row else None
+        if out["house"]:
+            out["house"]["steps"] = out["house"]["steps"][:plan.HOURS]
+    except Exception:  # a record from before the table, or a broken row: the view says so
+        out["house"] = None
     try:
         out.update(comfort_map(conn, cfg))
     except Exception as e:  # the map must not cost the plan's charts
@@ -744,12 +798,19 @@ def run_once(shadow, env, now):
             sources = [ro(env[k]) for k in ("EM_HA_DB", "EM_ARCHIVE_DB", "EM_COLLECTOR_DB")]
             result = shadow.make(*sources, start, now, previous=previous_plan(conn, start))
             voted = result.pop("votes", None) or []  # they go to their own table, not into every plan
+            nodes = result.pop("house", None)  # only the newest plan's are kept, in their own table
             store(conn, start, now, result=result)
             try:  # after the plan is stored: for the comfort map only
                 with conn:
                     conn.executemany("INSERT OR IGNORE INTO vote VALUES (?, ?, ?, ?, ?)", voted)
             except Exception:
                 print(f"{iso(now)} the comfort votes were not stored:\n{traceback.format_exc()}", flush=True)
+            try:  # for the view "House model" only
+                if nodes:
+                    with conn:
+                        conn.execute("INSERT OR REPLACE INTO house VALUES (1, ?, ?)", (iso(start), json.dumps(nodes)))
+            except Exception:
+                print(f"{iso(now)} the house model's nodes and heat flows were not stored:\n{traceback.format_exc()}", flush=True)
             s = result["plan"]["cost_eur"]["total"] - result["regular"]["cost_eur"]["total"]
             print(f"{iso(now)} plan for {iso(start)}: {result['plan']['cost_eur']['total']:.2f} € over {result.get('hours', plan.HOURS)} h,"
                   f" regular {result['regular']['cost_eur']['total']:.2f} € ({s:+.2f}), {time.monotonic() - t:.0f} s",

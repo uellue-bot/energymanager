@@ -389,6 +389,23 @@ class Figures(unittest.TestCase):
         self.assertLessEqual(pl["cost"]["total"], reg["cost"]["total"] + 1e-9)
         out = shadow.payload(START, NOW, fc, pl, reg, regular, s.target_hourly(fc, state, pl), s.cfg, {})
         self.assertEqual((out["hours"], len(out["steps"])), (60, 60))
+        # the house model's nodes and heat flows with it: the 24 hours before, then the plan's
+        n = 30 * unit.PER_HOUR
+        d = {"outdoor": np.full(n, 5.0), "space_heating": np.full(n, 0.8), "leaving_water": np.full(n, 30.0),
+             "heating_on": np.ones(n), "pv": np.zeros(n), "household": np.full(n, 0.3), "wind": np.full(n, s.wind)}
+        d["leaving_water"][-3:] = np.nan  # no reading in the last minutes
+        nodes = s.house_hourly(fc, state, pl, d, np.tile(state.x, (n, 1)), START)
+        json.dumps(nodes, allow_nan=False)
+        self.assertEqual([len(nodes[k]) for k in ("past", "steps")], [24, 60])
+        self.assertEqual((nodes["past"][0]["start"], nodes["past"][-1]["start"], nodes["steps"][0]["start"]),
+                         (iso(START - dt.timedelta(hours=24)), iso(START - dt.timedelta(hours=1)), iso(START)))
+        self.assertGreater(nodes["past"][0]["heat_ground_kw"], 0.5)
+        for h, step in enumerate(nodes["steps"]):  # no heat in the hours planned off, the plan's outdoor temperature
+            self.assertEqual(step["heat_ground_kw"] > 0, bool(pl["on"][h]), h)
+            self.assertAlmostEqual(step["outdoor_c"], fc.outdoor[h], places=2)
+        self.assertAlmostEqual(nodes["steps"][-1]["room_ground_c"], float(np.mean(pl["dining"][-1:])), delta=1.5)
+        self.assertEqual(shadow.r2(-0.001), 0.0)
+        self.assertEqual(str(shadow.r2(-0.001)), "0.0")  # not "-0.0"
         # the felt temperature of each step, as the plan priced it
         self.assertEqual([x["felt_c"] for x in out["steps"]], [shadow.r2(v) for v in pl["felt"]])
         self.assertNotEqual([x["felt_c"] for x in out["steps"]], [x["dining_c"] for x in out["steps"]])
@@ -560,6 +577,58 @@ class Charts(unittest.TestCase):  # the dashboard's rework (principal, 2027-01-0
         self.assertIsNone(out["past"][-1]["felt_measured_c"])  # the plan's first hour is not measured yet
         self.assertIsNone(row["shift_k"])  # no plan was stored for that hour
 
+    def test_the_house_models_nodes_and_heat_flows_per_hour(self):
+        p, _, _ = house.load_figures()
+        n = 2 * unit.PER_HOUR
+        xs = np.tile([24.0, 20.0, 23.0, 19.0], (n, 1))
+        xs[unit.PER_HOUR:, 0] = 26.0  # the ground floor's top layer is warmer in the second hour
+        heat = np.r_[np.zeros(unit.PER_HOUR), np.full(unit.PER_HOUR, 4.0)]
+        rows = shadow.house_rows(p, xs, np.full(n, 5.0), heat, np.zeros(n), np.full(n, 0.3), np.full(n, 2.0), START)
+        self.assertEqual([r["start"] for r in rows], [iso(START), iso(START + dt.timedelta(hours=1))])
+        first, second = rows
+        self.assertEqual([first[k] for k in shadow.NODES], [24.0, 20.0, 23.0, 19.0])
+        self.assertEqual((first["outdoor_c"], first["heat_ground_kw"], second["floor_ground_c"]), (5.0, 0.0, 26.0))
+        self.assertEqual(second["heat_ground_kw"] + second["heat_upper_kw"], 4.0)
+        self.assertEqual(first["floor_room_ground_kw"], round(p["G_s"] * 4.0, 2))
+        self.assertEqual(second["floor_room_ground_kw"], round(p["G_s"] * 6.0, 2))
+        self.assertEqual(first["household_kw"], round(0.3 + p["PEOPLE"], 2))
+        self.assertEqual((first["sun_ground_kw"], first["sun_upper_kw"]), (0.0, 0.0))
+        self.assertEqual(first["ceiling_kw"], round(p["G_lu"] * 1.0, 2))
+        self.assertGreater(first["loss_ground_kw"], first["loss_upper_kw"] * 0.5)
+
+    def test_the_newest_plans_nodes_are_kept_apart_from_the_plans(self):
+        import tempfile
+
+        class Made:
+            def __init__(self, nodes):
+                self.nodes = nodes
+
+            def make(self, *args, previous=None):
+                return {"start": "", "steps": [{"start": ""}], "house": self.nodes,
+                        "plan": {"cost_eur": {"total": 1.0}}, "regular": {"cost_eur": {"total": 2.0}}}
+
+        rows = lambda first, hours, c: [{"start": iso(first + dt.timedelta(hours=h)), "room_ground_c": c} for h in range(hours)]
+        nodes = lambda start, c: {"past": rows(start - dt.timedelta(hours=24), 24, c), "steps": rows(start, 60, c)}
+        later = START + dt.timedelta(hours=1)
+        with tempfile.TemporaryDirectory() as d:
+            env = {"EM_HA_DB": f"{d}/none.db", "EM_ARCHIVE_DB": f"{d}/none.db", "EM_COLLECTOR_DB": f"{d}/none.db",
+                   "EM_SHADOW_DB": f"{d}/shadow.sqlite"}
+            sqlite3.connect(env["EM_HA_DB"]).close()
+            self.assertTrue(shadow.run_once(Made(nodes(START, 19.0)), env, START - dt.timedelta(minutes=10)))
+            conn = sqlite3.connect(env["EM_SHADOW_DB"])
+            out = shadow.served(conn, NOW)
+            self.assertEqual((len(out["house"]["past"]), len(out["house"]["steps"])), (24, 48))  # as many hours as the plan shows
+            self.assertEqual(out["house"]["steps"][0], {"start": iso(START), "room_ground_c": 19.0})
+            self.assertTrue(shadow.run_once(Made(nodes(later, 20.0)), env, later - dt.timedelta(minutes=10)))
+            self.assertEqual(conn.execute("SELECT start FROM house").fetchall(), [(iso(later),)])
+            self.assertFalse(any("house" in json.loads(body) for body, in conn.execute("SELECT payload FROM plan")))
+            self.assertEqual(shadow.served(conn, later)["house"]["steps"][0]["room_ground_c"], 20.0)
+            # a plan whose nodes could not be computed: the older plan's are not shown as its own
+            self.assertTrue(shadow.run_once(Made(None), env, later + dt.timedelta(minutes=50)))
+            self.assertIsNone(shadow.served(conn, later + dt.timedelta(hours=1))["house"])
+            self.assertEqual(conn.execute("SELECT count(*) FROM plan WHERE payload IS NOT NULL").fetchone()[0], 3)
+            conn.close()
+
     def recorder_with_votes(self, votes):
         db = sqlite3.connect(":memory:")
         db.execute("CREATE TABLE states_meta (metadata_id INT, entity_id TEXT)")
@@ -632,6 +701,7 @@ class Charts(unittest.TestCase):  # the dashboard's rework (principal, 2027-01-0
             conn = sqlite3.connect(env["EM_SHADOW_DB"])
             self.assertEqual(conn.execute("SELECT missing, payload IS NOT NULL FROM plan").fetchall(), [(None, 1)])
             conn.close()
+        self.assertIsNone(out["house"])  # these plans came without the house model's nodes
         old = sqlite3.connect(":memory:")  # a record from before the votes' table
         old.execute("CREATE TABLE plan (start TEXT PRIMARY KEY, made_at TEXT, missing TEXT, payload TEXT)")
         shadow.store(old, START, NOW, result={"start": iso(START), "steps": [{"start": iso(START)}]})

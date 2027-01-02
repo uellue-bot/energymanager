@@ -33,6 +33,7 @@ rest:
           - writes_today
           - votes
           - comfort
+          - house
 
   # The heat pump's efficiency (change heat-pump-efficiency): daily COP measured against the
   # data book and the model, compressor starts and what one costs. State = the number of
